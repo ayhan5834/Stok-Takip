@@ -582,23 +582,30 @@ def mobil_stil_uygula():
             background: linear-gradient(135deg, #115e59 0%, #0f766e 100%);
             color: #ffffff !important;
         }
-        @media (max-width: 768px) {
-            div[data-testid="stVerticalBlockBorderWrapper"] [data-testid="stHorizontalBlock"] {
+        @media (max-width: 900px) {
+            div[data-testid="stVerticalBlockBorderWrapper"] [data-testid="stHorizontalBlock"],
+            [data-testid="stHorizontalBlock"] {
+                display: flex !important;
                 flex-direction: row !important;
-                flex-wrap: nowrap !important;
+                flex-wrap: wrap !important;
                 gap: 0.35rem !important;
             }
-            div[data-testid="stVerticalBlockBorderWrapper"] [data-testid="stHorizontalBlock"] > [data-testid="column"] {
-                min-width: 0 !important;
-                flex: 1 1 0 !important;
+            div[data-testid="stVerticalBlockBorderWrapper"] [data-testid="stHorizontalBlock"] > div[data-testid="column"],
+            div[data-testid="stVerticalBlockBorderWrapper"] [data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+            [data-testid="stHorizontalBlock"] > [data-testid="column"],
+            [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+                width: calc(50% - 0.2rem) !important;
+                min-width: calc(50% - 0.2rem) !important;
+                max-width: calc(50% - 0.2rem) !important;
+                flex: 0 0 calc(50% - 0.2rem) !important;
             }
             .ust-baslik-ana {
                 font-size: 0.94rem;
             }
             div.stButton > button {
-                min-height: 2.15rem;
-                font-size: 0.74rem;
-                padding: 0.2rem 0.28rem;
+                min-height: 2.35rem;
+                font-size: 0.68rem;
+                padding: 0.2rem 0.22rem;
             }
             table.kurumsal-tablo {
                 font-size: 0.82rem;
@@ -695,23 +702,28 @@ def _ana_menuye_don():
 
 
 def _ana_menu_gorunumu():
+    def _iki_sutun_buton_listesi(butonlar: list[tuple[str, str, str]], onek: str):
+        for i in range(0, len(butonlar), 2):
+            c1, c2 = st.columns(2, gap="small")
+            etiket1, kod1, ikon1 = butonlar[i]
+            with c1:
+                if st.button(f"{ikon1} {etiket1}", key=f"{onek}_{kod1}"):
+                    _ekran_ac(kod1)
+                    st.rerun()
+            if i + 1 < len(butonlar):
+                etiket2, kod2, ikon2 = butonlar[i + 1]
+                with c2:
+                    if st.button(f"{ikon2} {etiket2}", key=f"{onek}_{kod2}"):
+                        _ekran_ac(kod2)
+                        st.rerun()
+
     with st.container(border=True):
         st.markdown('<div class="bolum-etiketi">İşlem Menüsü</div>', unsafe_allow_html=True)
-        ust_hucreler = st.columns(2)
-        for idx, (etiket, ekran_kodu, ikon) in enumerate(UST_ISLEM_BUTONLARI):
-            with ust_hucreler[idx % 2]:
-                if st.button(f"{ikon} {etiket}", key=f"ust_btn_{ekran_kodu}"):
-                    _ekran_ac(ekran_kodu)
-                    st.rerun()
+        _iki_sutun_buton_listesi(UST_ISLEM_BUTONLARI, "ust_btn")
 
     with st.container(border=True):
         st.markdown('<div class="bolum-etiketi">Rapor & Durum</div>', unsafe_allow_html=True)
-        rapor_hucreler = st.columns(2)
-        for idx, (etiket, ekran_kodu, ikon) in enumerate(SOL_RAPOR_BUTONLARI):
-            with rapor_hucreler[idx % 2]:
-                if st.button(f"{ikon} {etiket}", key=f"sol_btn_{ekran_kodu}"):
-                    _ekran_ac(ekran_kodu)
-                    st.rerun()
+        _iki_sutun_buton_listesi(SOL_RAPOR_BUTONLARI, "sol_btn")
 
 
 def _modul_ekran_gorunumu(secili_ekran: str, moduller: dict[str, object], cache_bust: int):
