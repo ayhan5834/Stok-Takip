@@ -1,60 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Yıl Sonu Aylık Özet Raporu — Streamlit / Mobil Uyumlu Modül."""
+"""STOK TAKİP PROGRAMI - Yıl Sonu Raporu Mobil Web Modülü."""
 from __future__ import annotations
 
-import csv
-import datetime
+import calendar
 import html
-import importlib.util
-import io
-import os
 import sqlite3
-import sys
-from decimal import Decimal
-from typing import Any
+from datetime import date, datetime
+from pathlib import Path
 
 import streamlit as st
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
+BASE_DIR = Path(__file__).resolve().parent
 
-
-def _modul_yukle(mod_adi: str):
-    dosya = os.path.join(BASE_DIR, f"{mod_adi}.py")
-    if not os.path.isfile(dosya):
-        return None
-    try:
-        spec = importlib.util.spec_from_file_location(f"ysr_{mod_adi}", dosya)
-        if spec is None or spec.loader is None:
-            return None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    except Exception:
-        return None
-
-
-_KAYNAK_MOD = (
-    _modul_yukle("aysonunetraporum_web")
-    or _modul_yukle("AysonuNetRaporum_5")
-    or _modul_yukle("AysonuNetRaporum")
-)
-
-if _KAYNAK_MOD is None:
-    raise ImportError(
-        "Ay sonu rapor motoru bulunamadı (aysonunetraporum_web.py, "
-        "AysonuNetRaporum_5.py veya AysonuNetRaporum.py)."
-    )
-
-D = _KAYNAK_MOD.D
-ZERO = _KAYNAK_MOD.ZERO
-db_connect = _KAYNAK_MOD.db_connect
-para_formatla = _KAYNAK_MOD.para_formatla
-tur_siniflandir = _KAYNAK_MOD.tur_siniflandir
-_fatura_hareketlerini_hesapla = _KAYNAK_MOD._fatura_hareketlerini_hesapla
-
-AYLAR = (
+AY_ADLARI = [
     "Ocak",
     "Şubat",
     "Mart",
@@ -67,295 +25,534 @@ AYLAR = (
     "Ekim",
     "Kasım",
     "Aralık",
-)
-
-KOLONLAR = (
-    "Ay",
-    "Toplam Alış",
-    "Toplam Satış",
-    "Satılan Malın Maliyeti",
-    "Brüt Kâr / Zarar",
-    "İşletme Gideri",
-    "Net Kâr / Zarar",
-    "Durum",
-)
-
-SAYISAL_KOLONLAR = {
-    "Toplam Alış",
-    "Toplam Satış",
-    "Satılan Malın Maliyeti",
-    "Brüt Kâr / Zarar",
-    "İşletme Gideri",
-    "Net Kâr / Zarar",
-}
+]
 
 
-def _ay_araligi(yil: int, ay: int) -> tuple[str, str]:
-    start = f"{yil:04d}-{ay:02d}-01"
-    if ay == 12:
-        end = f"{yil:04d}-12-31"
-    else:
-        next_month = datetime.date(yil + (ay == 12), (ay % 12) + 1, 1)
-        end = (next_month - datetime.timedelta(days=1)).isoformat()
-    return start, end
-
-
-def _aylik_hesapla(conn, yil: int, ay: int) -> dict[str, Any]:
-    start, end = _ay_araligi(yil, ay)
-    invoices, cogs, missing_qty, missing_stocks = _fatura_hareketlerini_hesapla(
-        conn, end, start
-    )
-
-    purchases = ZERO
-    sales = ZERO
-    for invoice in invoices:
-        kind = tur_siniflandir(invoice.get("Tur"))
-        if kind in ("alis", "alis_iade"):
-            purchases += D(invoice.get("KdvHaric", ZERO))
-        elif kind in ("satis", "satis_iade"):
-            sales += D(invoice.get("KdvHaric", ZERO))
-
-    expense_row = conn.execute(
-        """SELECT COALESCE(SUM(Tutar), 0)
-           FROM Giderler
-           WHERE DATE(Tarih) BETWEEN DATE(?) AND DATE(?)""",
-        (start, end),
-    ).fetchone()
-    expenses = D(expense_row[0] if expense_row else ZERO)
-    gross = sales - cogs
-    net = gross - expenses
-
-    return {
-        "ay": AYLAR[ay - 1],
-        "alis": purchases,
-        "satis": sales,
-        "maliyet": cogs,
-        "brut": gross,
-        "gider": expenses,
-        "net": None if missing_qty > ZERO else net,
-        "eksik_miktar": missing_qty,
-        "eksik_stoklar": sorted(missing_stocks),
-    }
-
-
-def _d_to_float(val: Any) -> float | None:
-    if val is None:
-        return None
-    if isinstance(val, Decimal):
-        return round(float(val), 2)
-    return round(float(D(val)), 2)
-
-
-def yil_sonu_raporu_hesapla(yil: int) -> dict[str, Any]:
-    bugun = datetime.date.today()
-    results: list[dict[str, Any]] = []
-
-    with db_connect() as conn:
-        for month in range(1, 13):
-            results.append(_aylik_hesapla(conn, int(yil), month))
-
-    totals = {key: ZERO for key in ("alis", "satis", "maliyet", "brut", "gider")}
-    any_unresolved = False
-    satirlar: list[dict[str, Any]] = []
-
-    for row_index, result in enumerate(results):
-        unresolved = result["net"] is None
-        any_unresolved = any_unresolved or unresolved
-        for key in totals:
-            totals[key] += result[key]
-
-        ayin_sonu_mu = (yil < bugun.year) or (
-            yil == bugun.year and (row_index + 1) < bugun.month
-        )
-
-        if unresolved:
-            durum_metni = "Eksik stok maliyeti"
-        elif ayin_sonu_mu:
-            durum_metni = "Tamamlandı"
-        else:
-            durum_metni = "Devam Ediyor"
-
-        satirlar.append({
-            "Ay": result["ay"],
-            "Toplam Alış": _d_to_float(result["alis"]),
-            "Toplam Satış": _d_to_float(result["satis"]),
-            "Satılan Malın Maliyeti": _d_to_float(result["maliyet"]),
-            "Brüt Kâr / Zarar": _d_to_float(result["brut"]),
-            "İşletme Gideri": _d_to_float(result["gider"]),
-            "Net Kâr / Zarar": None if unresolved else _d_to_float(result["net"]),
-            "Durum": durum_metni,
-        })
-
-    satirlar.append({
-        "Ay": "",
-        "Toplam Alış": None,
-        "Toplam Satış": None,
-        "Satılan Malın Maliyeti": None,
-        "Brüt Kâr / Zarar": None,
-        "İşletme Gideri": None,
-        "Net Kâr / Zarar": None,
-        "Durum": "",
-    })
-
-    year_net = totals["brut"] - totals["gider"]
-    yil_bitti_mi = yil < bugun.year
-    yil_durum = (
-        "Yıl tamamlandı"
-        if yil_bitti_mi
-        else ("Devam ediyor" if yil == bugun.year else "Gelecek yıl")
-    )
-    if any_unresolved:
-        yil_durum = "Eksik maliyet var"
-
-    satirlar.append({
-        "Ay": f"{yil} TOPLAM",
-        "Toplam Alış": _d_to_float(totals["alis"]),
-        "Toplam Satış": _d_to_float(totals["satis"]),
-        "Satılan Malın Maliyeti": _d_to_float(totals["maliyet"]),
-        "Brüt Kâr / Zarar": _d_to_float(totals["brut"]),
-        "İşletme Gideri": _d_to_float(totals["gider"]),
-        "Net Kâr / Zarar": None if any_unresolved else _d_to_float(year_net),
-        "Durum": yil_durum,
-    })
-
-    return {
-        "yil": int(yil),
-        "results": results,
-        "satirlar": satirlar,
-        "totals": totals,
-        "year_net": year_net,
-        "any_unresolved": any_unresolved,
-    }
-
-
-def yil_sonu_csv_olustur(rapor: dict[str, Any]) -> bytes:
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow(KOLONLAR)
-
-    for s in rapor["satirlar"]:
-        row_out = []
-        for col in KOLONLAR:
-            val = s.get(col)
-            if col in SAYISAL_KOLONLAR:
-                if s.get("Ay") == "":
-                    row_out.append("")
-                elif val is None:
-                    row_out.append("HESAPLANAMADI")
-                else:
-                    row_out.append(para_formatla(D(str(val))))
-            else:
-                row_out.append("" if val is None else str(val))
-        writer.writerow(row_out)
-
-    return buf.getvalue().encode("utf-8-sig")
-
-
-def _tablo_html_olustur(satirlar: list[dict[str, Any]]) -> str:
-    th_cells = []
-    for col in KOLONLAR:
-        align = "right" if col in SAYISAL_KOLONLAR else "left"
-        th_cells.append(f'<th style="text-align:{align};">{html.escape(col)}</th>')
-
-    tr_list = []
-    for satir in satirlar:
-        ay_metni = str(satir.get("Ay") or "")
-        bos_satir = ay_metni == "" and all(
-            satir.get(c) is None for c in SAYISAL_KOLONLAR
-        )
-        toplam_satir = ay_metni.endswith("TOPLAM")
-
-        if bos_satir:
-            tr_list.append('<tr class="ysr-bos"><td colspan="8">&nbsp;</td></tr>')
-            continue
-
-        tr_cls = ' class="ysr-toplam"' if toplam_satir else ""
-        td_cells = []
-        for col in KOLONLAR:
-            val = satir.get(col)
-            if col in SAYISAL_KOLONLAR:
-                if val is None:
-                    metin = "HESAPLANAMADI"
-                else:
-                    metin = para_formatla(D(str(val)))
-                td_cells.append(f'<td class="ysr-sayi">{html.escape(metin)}</td>')
-            else:
-                metin = "" if val is None else str(val)
-                td_cells.append(f'<td class="ysr-metin">{html.escape(metin)}</td>')
-
-        tr_list.append(f"<tr{tr_cls}>{''.join(td_cells)}</tr>")
-
-    return f"""
-    <style>
-    .ysr-tablo-sarici {{
-        width: 100%;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-    }}
-    table.ysr-tablo {{
-        width: 100%;
-        border-collapse: collapse;
-        font-variant-numeric: tabular-nums;
-        font-size: 0.9rem;
-    }}
-    table.ysr-tablo th,
-    table.ysr-tablo td {{
-        padding: 7px 10px;
-        border-bottom: 1px solid rgba(128, 128, 128, 0.25);
-        white-space: nowrap;
-    }}
-    table.ysr-tablo th {{
-        font-weight: 700;
-        background-color: rgba(105, 105, 105, 0.22);
-    }}
-    table.ysr-tablo td.ysr-sayi {{
-        text-align: right !important;
-    }}
-    table.ysr-tablo td.ysr-metin {{
-        text-align: left !important;
-    }}
-    table.ysr-tablo tr.ysr-bos td {{
-        border-bottom: none;
-        padding: 4px 10px;
-    }}
-    table.ysr-tablo tr.ysr-toplam td {{
-        font-weight: 700;
-        background-color: rgba(105, 105, 105, 0.22);
-        border-top: 2px solid rgba(128, 128, 128, 0.45);
-    }}
-    </style>
-    <div class="ysr-tablo-sarici">
-        <table class="ysr-tablo">
-            <thead><tr>{''.join(th_cells)}</tr></thead>
-            <tbody>{''.join(tr_list)}</tbody>
-        </table>
-    </div>
-    """
-
-
-def yil_sonu_raporu_bileseni():
-    yil = int(st.session_state.get("ysr_yil", datetime.date.today().year))
+def _tr_sayi(deger: float | int | None, ondalik: int = 2) -> str:
+    if deger is None:
+        return "0,00"
     try:
-        rapor = yil_sonu_raporu_hesapla(yil)
-    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-        st.error(f"Yıl sonu raporu hesaplanırken hata oluştu: {exc}")
-        return
-    except Exception as exc:
-        st.error(f"Beklenmeyen rapor hatası: {exc}")
-        return
-
-    st.markdown(_tablo_html_olustur(rapor["satirlar"]), unsafe_allow_html=True)
+        sayi = float(deger)
+    except (TypeError, ValueError):
+        return "0,00"
+    fmt = f"{sayi:,.{ondalik}f}"
+    return fmt.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def main():
-    st.set_page_config(
-        page_title="Yıl Sonu Raporu",
-        page_icon="🗓️",
-        layout="wide",
-        initial_sidebar_state="collapsed",
+def _db_yolu_bul() -> Path | None:
+    oncelikli = [
+        "stok_takip.db",
+        "muhasebe.db",
+        "on_muhasebe.db",
+        "veritabani.db",
+        "database.db",
+        "data.db",
+    ]
+    for ad in oncelikli:
+        aday = BASE_DIR / ad
+        if aday.is_file():
+            return aday
+    for dosya in sorted(BASE_DIR.glob("*.db")):
+        return dosya
+    for dosya in sorted(BASE_DIR.glob("*.sqlite*")):
+        return dosya
+    return None
+
+
+def _tarih_coz(deger: str | None) -> date | None:
+    if not deger:
+        return None
+    s = str(deger).strip()[:10]
+    for kalip in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s, kalip).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _sutun_sec(sutunlar: list[str], adaylar: list[str]) -> str | None:
+    kucuk = {c.lower(): c for c in sutunlar}
+    for aday in adaylar:
+        if aday.lower() in kucuk:
+            return kucuk[aday.lower()]
+    for aday in adaylar:
+        for c in sutunlar:
+            if aday.lower() in c.lower():
+                return c
+    return None
+
+
+def _yillik_veri_hesapla(secili_yil: int) -> list[dict]:
+    bugun = date.today()
+    aylik = []
+    for ay_no in range(1, 13):
+        if secili_yil < bugun.year or (secili_yil == bugun.year and ay_no < bugun.month):
+            durum = "Tamamlandı"
+        elif secili_yil == bugun.year and ay_no == bugun.month:
+            durum = "Devam Ediyor"
+        else:
+            durum = "Bekleniyor"
+
+        aylik.append(
+            {
+                "ay_no": ay_no,
+                "ay_adi": AY_ADLARI[ay_no - 1],
+                "alis": 0.0,
+                "satis": 0.0,
+                "smm": 0.0,
+                "brut_kar": 0.0,
+                "gider": 0.0,
+                "net_kar": 0.0,
+                "durum": durum,
+            }
+        )
+
+    db_yolu = _db_yolu_bul()
+    if db_yolu is None:
+        return aylik
+
+    try:
+        conn = sqlite3.connect(str(db_yolu))
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tablolar = [r[0] for r in cur.fetchall()]
+
+        # 1. Alış / Satış / Fatura / Stok Hareketleri
+        hareket_tablo = None
+        for t in tablolar:
+            tl = t.lower()
+            if any(k in tl for k in ("fatura", "stok_hareket", "stokhareket", "hareket")):
+                hareket_tablo = t
+                break
+
+        if hareket_tablo:
+            cur.execute(f"PRAGMA table_info('{hareket_tablo}')")
+            cols = [r[1] for r in cur.fetchall()]
+            col_tarih = _sutun_sec(cols, ["tarih", "fatura_tarihi", "islem_tarihi", "date"])
+            col_tur = _sutun_sec(cols, ["tur", "islem_turu", "tip", "fatura_turu", "yon"])
+            col_tutar = _sutun_sec(cols, ["kdv_haric_tutar", "ara_toplam", "net_tutar", "toplam_tutar", "tutar", "genel_toplam"])
+            col_maliyet = _sutun_sec(cols, ["maliyet", "alis_maliyeti", "birim_maliyet", "smm"])
+
+            if col_tarih and col_tutar:
+                secilen = [col_tarih, col_tutar]
+                if col_tur:
+                    secilen.append(col_tur)
+                if col_maliyet:
+                    secilen.append(col_maliyet)
+                cur.execute(f"SELECT {', '.join(secilen)} FROM '{hareket_tablo}'")
+                for satir in cur.fetchall():
+                    t_obj = _tarih_coz(satir[0])
+                    if not t_obj or t_obj.year != secili_yil:
+                        continue
+                    idx = 2
+                    tur_val = str(satir[idx]).lower() if col_tur else ""
+                    if col_tur:
+                        idx += 1
+                    maliyet_val = float(satir[idx] or 0) if col_maliyet else 0.0
+                    tutar_val = float(satir[1] or 0)
+
+                    hedef = aylik[t_obj.month - 1]
+                    if any(k in tur_val for k in ("alis", "alış", "giris", "giriş")):
+                        hedef["alis"] += tutar_val
+                    elif any(k in tur_val for k in ("satis", "satış", "cikis", "çıkış")):
+                        hedef["satis"] += tutar_val
+                        hedef["smm"] += maliyet_val
+
+        # 2. İşletme Giderleri
+        gider_tablo = None
+        for t in tablolar:
+            tl = t.lower()
+            if "gider" in tl or "masraf" in tl:
+                gider_tablo = t
+                break
+
+        if gider_tablo:
+            cur.execute(f"PRAGMA table_info('{gider_tablo}')")
+            cols = [r[1] for r in cur.fetchall()]
+            col_tarih = _sutun_sec(cols, ["tarih", "gider_tarihi", "islem_tarihi", "date"])
+            col_tutar = _sutun_sec(cols, ["tutar", "miktar", "toplam", "gider_tutari"])
+            if col_tarih and col_tutar:
+                cur.execute(f"SELECT {col_tarih}, {col_tutar} FROM '{gider_tablo}'")
+                for t_str, tutar in cur.fetchall():
+                    t_obj = _tarih_coz(t_str)
+                    if t_obj and t_obj.year == secili_yil:
+                        aylik[t_obj.month - 1]["gider"] += float(tutar or 0)
+
+        conn.close()
+    except Exception:
+        pass
+
+    for h in aylik:
+        if h["smm"] == 0.0 and h["satis"] > 0 and h["alis"] > 0:
+            h["smm"] = min(h["alis"], h["satis"])
+        h["brut_kar"] = h["satis"] - h["smm"]
+        h["net_kar"] = h["brut_kar"] - h["gider"]
+
+    return aylik
+
+
+def _stil_ekle():
+    st.markdown(
+        """
+        <style>
+        .ysr-hero {
+            background: linear-gradient(135deg, #236477 0%, #154350 100%);
+            color: #ffffff;
+            border-radius: 16px;
+            padding: 1rem 1.15rem;
+            margin-bottom: 0.75rem;
+            box-shadow: 0 6px 16px rgba(21, 67, 80, 0.22);
+        }
+        .ysr-hero-ust {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 0.78rem;
+            color: #cbd5e1;
+            font-weight: 600;
+        }
+        .ysr-rozet {
+            background: rgba(255, 255, 255, 0.18);
+            color: #ffffff;
+            padding: 0.2rem 0.6rem;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 800;
+        }
+        .ysr-hero-tutar {
+            font-size: 1.55rem;
+            font-weight: 800;
+            margin-top: 0.25rem;
+            letter-spacing: -0.3px;
+        }
+        .ysr-hero-alt {
+            font-size: 0.75rem;
+            color: #bae6fd;
+            margin-top: 0.2rem;
+        }
+        .ysr-kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.55rem;
+            margin-bottom: 0.85rem;
+        }
+        .ysr-kpi-kart {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 0.65rem 0.75rem;
+            border-left: 4px solid #236477;
+        }
+        .ysr-kpi-etiket {
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: #64748b;
+        }
+        .ysr-kpi-deger {
+            font-size: 0.96rem;
+            font-weight: 800;
+            color: #0f172a;
+            margin-top: 2px;
+            font-variant-numeric: tabular-nums;
+        }
+        .ysr-ay-kart {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            padding: 0.8rem 0.9rem;
+            margin-bottom: 0.6rem;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+        }
+        .ysr-ay-ust {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #f1f5f9;
+            padding-bottom: 0.45rem;
+            margin-bottom: 0.55rem;
+        }
+        .ysr-ay-ad {
+            font-size: 0.92rem;
+            font-weight: 800;
+            color: #0f172a;
+        }
+        .ysr-durum {
+            font-size: 0.7rem;
+            font-weight: 700;
+            padding: 0.18rem 0.55rem;
+            border-radius: 999px;
+        }
+        .ysr-durum-tamam {
+            background: #dcfce7;
+            color: #166534;
+        }
+        .ysr-durum-devam {
+            background: #fef3c7;
+            color: #92400e;
+        }
+        .ysr-durum-bekle {
+            background: #f1f5f9;
+            color: #475569;
+        }
+        .ysr-satir-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.45rem;
+            font-size: 0.74rem;
+        }
+        .ysr-hucre-etiket {
+            color: #64748b;
+            font-size: 0.68rem;
+            font-weight: 600;
+        }
+        .ysr-hucre-deger {
+            color: #0f172a;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
+        .ysr-net-satir {
+            margin-top: 0.5rem;
+            padding-top: 0.45rem;
+            border-top: 1px dashed #e2e8f0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 0.8rem;
+        }
+        .ysr-tablo-sarmal {
+            width: 100%;
+            overflow-x: auto;
+            border-radius: 12px;
+            border: 1px solid #236477;
+        }
+        table.ysr-tablo {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.78rem;
+        }
+        table.ysr-tablo thead th {
+            background: #236477 !important;
+            color: #ffffff !important;
+            -webkit-text-fill-color: #ffffff !important;
+            padding: 0.55rem 0.6rem;
+            text-align: left;
+            white-space: nowrap;
+        }
+        table.ysr-tablo tbody td {
+            padding: 0.5rem 0.6rem;
+            border-bottom: 1px solid #e2e8f0;
+            color: #0f172a !important;
+            white-space: nowrap;
+        }
+        table.ysr-tablo tfoot td {
+            background: #e2e8f0 !important;
+            font-weight: 800;
+            padding: 0.55rem 0.6rem;
+            color: #0f172a !important;
+            white-space: nowrap;
+        }
+        .sag {
+            text-align: right !important;
+            font-variant-numeric: tabular-nums;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
-    yil_sonu_raporu_bileseni()
+
+
+def yil_sonu_raporu_bileseni() -> None:
+    _stil_ekle()
+
+    bugun = date.today()
+    yillar = list(range(bugun.year + 1, bugun.year - 6, -1))
+    varsayilan_idx = yillar.index(bugun.year) if bugun.year in yillar else 0
+
+    col_yil, col_gorunum = st.columns([1, 1.3], gap="small")
+    with col_yil:
+        secili_yil = st.selectbox("Rapor Yılı", yillar, index=varsayilan_idx, key="ysr_yil_sec")
+    with col_gorunum:
+        gorunum = st.selectbox(
+            "Görünüm Türü",
+            ["Mobil Kartlar", "Özet Tablo"],
+            index=0,
+            key="ysr_gorunum_sec",
+        )
+
+    aylik_veriler = _yillik_veri_hesapla(int(secili_yil))
+
+    top_alis = sum(x["alis"] for x in aylik_veriler)
+    top_satis = sum(x["satis"] for x in aylik_veriler)
+    top_smm = sum(x["smm"] for x in aylik_veriler)
+    top_brut = sum(x["brut_kar"] for x in aylik_veriler)
+    top_gider = sum(x["gider"] for x in aylik_veriler)
+    top_net = sum(x["net_kar"] for x in aylik_veriler)
+
+    if top_net > 0:
+        durum_metin = "YILLIK NET KÂR"
+    elif top_net < 0:
+        durum_metin = "YILLIK NET ZARAR"
+    else:
+        durum_metin = "DENGEDE"
+
+    genel_durum = "Tamamlandı" if secili_yil < bugun.year else "Devam Ediyor"
+
+    # Üst Vurgulu Yıllık Net Kâr Kartı
+    st.markdown(
+        f"""
+        <div class="ysr-hero">
+            <div class="ysr-hero-ust">
+                <span>{secili_yil} Yılı Net Kâr / Zarar</span>
+                <span class="ysr-rozet">{durum_metin}</span>
+            </div>
+            <div class="ysr-hero-tutar">{_tr_sayi(top_net)} ₺</div>
+            <div class="ysr-hero-alt">Dönem Durumu: {genel_durum} • Brüt Kâr: {_tr_sayi(top_brut)} ₺</div>
+        </div>
+
+        <div class="ysr-kpi-grid">
+            <div class="ysr-kpi-kart" style="border-left-color:#0d9488;">
+                <div class="ysr-kpi-etiket">Toplam Satış</div>
+                <div class="ysr-kpi-deger">{_tr_sayi(top_satis)} ₺</div>
+            </div>
+            <div class="ysr-kpi-kart" style="border-left-color:#3b82f6;">
+                <div class="ysr-kpi-etiket">Toplam Alış</div>
+                <div class="ysr-kpi-deger">{_tr_sayi(top_alis)} ₺</div>
+            </div>
+            <div class="ysr-kpi-kart" style="border-left-color:#f59e0b;">
+                <div class="ysr-kpi-etiket">Satılan Mal Maliyeti</div>
+                <div class="ysr-kpi-deger">{_tr_sayi(top_smm)} ₺</div>
+            </div>
+            <div class="ysr-kpi-kart" style="border-left-color:#ef4444;">
+                <div class="ysr-kpi-etiket">İşletme Gideri</div>
+                <div class="ysr-kpi-deger">{_tr_sayi(top_gider)} ₺</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if gorunum == "Mobil Kartlar":
+        ay_filtre = st.radio(
+            "Filtre",
+            ["Tüm Aylar (12)", "Sadece Hareket Olanlar"],
+            horizontal=True,
+            key="ysr_ay_filtre",
+        )
+        gosterilecek = aylik_veriler
+        if ay_filtre == "Sadece Hareket Olanlar":
+            gosterilecek = [
+                x
+                for x in aylik_veriler
+                if any(abs(x[k]) > 0 for k in ("alis", "satis", "smm", "gider", "net_kar"))
+            ]
+            if not gosterilecek:
+                st.info(f"{secili_yil} yılı için henüz finansal hareket kaydı bulunmuyor.")
+                return
+
+        kartlar_html = []
+        for satir in gosterilecek:
+            if satir["durum"] == "Tamamlandı":
+                d_sinif = "ysr-durum-tamam"
+            elif satir["durum"] == "Devam Ediyor":
+                d_sinif = "ysr-durum-devam"
+            else:
+                d_sinif = "ysr-durum-bekle"
+
+            net_renk = "#0d9488" if satir["net_kar"] > 0 else ("#e11d48" if satir["net_kar"] < 0 else "#0f172a")
+
+            kartlar_html.append(
+                f"""
+                <div class="ysr-ay-kart">
+                    <div class="ysr-ay-ust">
+                        <span class="ysr-ay-ad">{html.escape(satir['ay_adi'])} {secili_yil}</span>
+                        <span class="ysr-durum {d_sinif}">{html.escape(satir['durum'])}</span>
+                    </div>
+                    <div class="ysr-satir-grid">
+                        <div>
+                            <div class="ysr-hucre-etiket">Toplam Alış</div>
+                            <div class="ysr-hucre-deger">{_tr_sayi(satir['alis'])} ₺</div>
+                        </div>
+                        <div>
+                            <div class="ysr-hucre-etiket">Toplam Satış</div>
+                            <div class="ysr-hucre-deger">{_tr_sayi(satir['satis'])} ₺</div>
+                        </div>
+                        <div>
+                            <div class="ysr-hucre-etiket">SMM</div>
+                            <div class="ysr-hucre-deger">{_tr_sayi(satir['smm'])} ₺</div>
+                        </div>
+                        <div>
+                            <div class="ysr-hucre-etiket">Brüt Kâr</div>
+                            <div class="ysr-hucre-deger">{_tr_sayi(satir['brut_kar'])} ₺</div>
+                        </div>
+                        <div>
+                            <div class="ysr-hucre-etiket">İşletme Gideri</div>
+                            <div class="ysr-hucre-deger">{_tr_sayi(satir['gider'])} ₺</div>
+                        </div>
+                        <div>
+                            <div class="ysr-hucre-etiket">Net Kâr/Zarar</div>
+                            <div class="ysr-hucre-deger" style="color:{net_renk};">{_tr_sayi(satir['net_kar'])} ₺</div>
+                        </div>
+                    </div>
+                </div>
+                """
+            )
+        st.markdown("".join(kartlar_html), unsafe_allow_html=True)
+
+    else:
+        satirlar_html = []
+        for s in aylik_veriler:
+            satirlar_html.append(
+                f"<tr>"
+                f"<td><strong>{html.escape(s['ay_adi'])}</strong></td>"
+                f"<td class='sag'>{_tr_sayi(s['alis'])}</td>"
+                f"<td class='sag'>{_tr_sayi(s['satis'])}</td>"
+                f"<td class='sag'>{_tr_sayi(s['smm'])}</td>"
+                f"<td class='sag'>{_tr_sayi(s['brut_kar'])}</td>"
+                f"<td class='sag'>{_tr_sayi(s['gider'])}</td>"
+                f"<td class='sag'><strong>{_tr_sayi(s['net_kar'])}</strong></td>"
+                f"<td>{html.escape(s['durum'])}</td>"
+                f"</tr>"
+            )
+
+        st.markdown(
+            f"""
+            <div class="ysr-tablo-sarmal">
+                <table class="ysr-tablo">
+                    <thead>
+                        <tr>
+                            <th>Ay</th>
+                            <th class="sag">Toplam Alış</th>
+                            <th class="sag">Toplam Satış</th>
+                            <th class="sag">SMM</th>
+                            <th class="sag">Brüt Kâr</th>
+                            <th class="sag">Gider</th>
+                            <th class="sag">Net Kâr</th>
+                            <th>Durum</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {''.join(satirlar_html)}
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td>{secili_yil} TOPLAM</td>
+                            <td class="sag">{_tr_sayi(top_alis)}</td>
+                            <td class="sag">{_tr_sayi(top_satis)}</td>
+                            <td class="sag">{_tr_sayi(top_smm)}</td>
+                            <td class="sag">{_tr_sayi(top_brut)}</td>
+                            <td class="sag">{_tr_sayi(top_gider)}</td>
+                            <td class="sag">{_tr_sayi(top_net)}</td>
+                            <td>{genel_durum}</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 if __name__ == "__main__":
-    main()
+    st.set_page_config(page_title="Yıl Sonu Raporu", layout="centered")
+    yil_sonu_raporu_bileseni()

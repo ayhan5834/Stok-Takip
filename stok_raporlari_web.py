@@ -1,724 +1,486 @@
 # -*- coding: utf-8 -*-
-"""
-StokRaporlari.py mantığını temel alan Streamlit uyumlu modül.
-FaturaBaslik + FaturaDetay (ve varsa StokGirisi / TopluStokSatis) tablolarıyla çalışır.
-"""
-
+"""Stok Raporları (Alış, Satış ve Net Kâr Analizi) - Mobil Uyumlu Web Modülü."""
 from __future__ import annotations
 
-import csv
-import datetime
 import html
-import io
 import sqlite3
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_FILE = BASE_DIR / "Veritabani.db"
-PARA_KURU = Decimal("0.01")
-
-TABLO_KOLONLARI = (
-    "İşlem Türü",
-    "Fatura Fiş",
-    "Stok Adı",
-    "İşlem Tarihi",
-    "Birim Fiyatı",
-    "Stok Miktarı",
-    "Birim",
-    "KDV",
-    "KDV Tutarı",
-    "Toplam",
-)
-
-SAYISAL_KOLONLAR = {
-    "Birim Fiyatı",
-    "Stok Miktarı",
-    "KDV",
-    "KDV Tutarı",
-    "Toplam",
-}
 
 
-def _tablo_kolonlari(conn: sqlite3.Connection, tablo_adi: str) -> set[str]:
-    return {
-        row[1]
-        for row in conn.execute(f'PRAGMA table_info("{tablo_adi}")').fetchall()
-    }
-
-
-def _mevcut_tablolar(conn: sqlite3.Connection) -> set[str]:
-    return {
-        row[0]
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
-    }
-
-
-def _sec_kolon(cols: set[str], adaylar: list[str], varsayilan: str) -> str:
-    for ad in adaylar:
-        if ad in cols:
-            return ad
-    return varsayilan
-
-
-def _fatura_semasi(conn: sqlite3.Connection) -> dict[str, str]:
-    tablolar = _mevcut_tablolar(conn)
-    fb_cols = _tablo_kolonlari(conn, "FaturaBaslik") if "FaturaBaslik" in tablolar else set()
-    fd_cols = _tablo_kolonlari(conn, "FaturaDetay") if "FaturaDetay" in tablolar else set()
-    sk_cols = _tablo_kolonlari(conn, "StokKarti") if "StokKarti" in tablolar else set()
-
-    return {
-        "fb_id": _sec_kolon(fb_cols, ["Id", "FaturaID", "FaturaId"], "rowid"),
-        "fb_fis": _sec_kolon(fb_cols, ["FaturaFisNo", "FaturaNo", "FisNo"], "''"),
-        "fb_tur": _sec_kolon(fb_cols, ["IslemTuru", "FaturaTipi", "Tur"], "''"),
-        "fb_tarih": _sec_kolon(fb_cols, ["IslemTarihi", "Tarih", "FaturaTarihi"], "''"),
-        "fd_fatura_id": _sec_kolon(fd_cols, ["FaturaId", "FaturaID"], ""),
-        "fd_fatura_no": _sec_kolon(fd_cols, ["FaturaNo", "FaturaFisNo", "FisNo"], ""),
-        "fd_stok_id": _sec_kolon(fd_cols, ["StokId", "StokID"], ""),
-        "fd_stok_kod": _sec_kolon(fd_cols, ["StokKod", "StokKodu"], ""),
-        "fd_stok_ad": _sec_kolon(fd_cols, ["StokAd", "StokAdi", "Adi"], ""),
-        "fd_fiyat": _sec_kolon(fd_cols, ["BirimFiyat", "BirimFiyati", "Fiyat"], "0"),
-        "fd_miktar": _sec_kolon(fd_cols, ["Miktar", "StokMiktar", "Adet"], "0"),
-        "fd_birim": _sec_kolon(fd_cols, ["Birim"], "'Adet'"),
-        "fd_kdv_oran": _sec_kolon(fd_cols, ["KdvOrani", "KDVOrani", "KDV", "Kdv"], "0"),
-        "fd_kdv_tutar": _sec_kolon(fd_cols, ["KdvTutari", "KDVTutari", "KdvTutar"], "0"),
-        "fd_toplam": _sec_kolon(fd_cols, ["SatirToplami", "Toplam", "Tutar"], "0"),
-        "sk_id": _sec_kolon(sk_cols, ["Id", "StokID", "StokId"], ""),
-        "sk_kod": _sec_kolon(sk_cols, ["StokKod", "StokKodu"], ""),
-        "sk_ad": _sec_kolon(sk_cols, ["StokAd", "StokAdi", "Adi"], "''"),
-    }
-
-
-def db_connect() -> sqlite3.Connection:
-    if not DB_FILE.is_file():
-        raise FileNotFoundError(f"Veritabanı bulunamadı:\n{DB_FILE}")
-    conn = sqlite3.connect(str(DB_FILE), timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 15000")
-    return conn
-
-
-def sayiya_cevir(deger: Any) -> Decimal:
-    """Türkçe/uluslararası sayı girişini Decimal'e çevirir."""
+def _tr_sayi(deger: float | int | None, ondalik: int = 2) -> str:
     if deger is None:
-        return Decimal("0")
-
-    metin = str(deger).strip()
-    metin = metin.replace("₺", "").replace("TL", "").replace(" ", "")
-    if not metin:
-        return Decimal("0")
-
-    if "," in metin:
-        metin = metin.replace(".", "").replace(",", ".")
+        return "0,00"
     try:
-        sonuc = Decimal(metin)
-    except InvalidOperation as hata:
-        raise ValueError(f"Geçersiz sayı: {deger}") from hata
-
-    if not sonuc.is_finite():
-        raise ValueError(f"Geçersiz sayı: {deger}")
-    return sonuc
+        sayi = float(deger)
+    except (TypeError, ValueError):
+        return str(deger)
+    fmt = f"{sayi:,.{ondalik}f}"
+    return fmt.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def para_yuvarla(deger: Decimal) -> Decimal:
-    return deger.quantize(PARA_KURU, rounding=ROUND_HALF_UP)
-
-
-def tl_format(deger: Any) -> str:
-    """Decimal veya sayısal değeri 1.234,56 biçiminde gösterir."""
-    try:
-        d = para_yuvarla(deger if isinstance(deger, Decimal) else sayiya_cevir(deger))
-    except Exception:
-        d = Decimal("0.00")
-    metin = f"{d:,.2f}"
-    return metin.replace(",", "X").replace(".", ",").replace("X", ".")
-
-
-def format_tarih_tr(tarih_str: Any) -> str:
-    if not tarih_str or str(tarih_str).strip() in ("", "None"):
-        return "-"
-    s = str(tarih_str).strip()[:10]
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%Y"):
+def _tr_tarih(tarih_degeri: str | date | datetime | None) -> str:
+    if tarih_degeri is None or tarih_degeri == "":
+        return ""
+    if isinstance(tarih_degeri, datetime):
+        return tarih_degeri.strftime("%d.%m.%Y")
+    if isinstance(tarih_degeri, date):
+        return tarih_degeri.strftime("%d.%m.%Y")
+    s = str(tarih_degeri).strip()[:10]
+    for kalip in ("%Y-%m-%d", "%d.%m.%Y"):
         try:
-            return datetime.datetime.strptime(s, fmt).strftime("%d.%m.%Y")
+            return datetime.strptime(s, kalip).strftime("%d.%m.%Y")
         except ValueError:
             continue
-    return s
+    return str(tarih_degeri)
 
 
-def _parse_iso_tarih(tarih_str: Any) -> datetime.date | None:
-    if not tarih_str or str(tarih_str).strip() in ("", "None"):
+def _tarih_objesi(tarih_str: str | None) -> date | None:
+    if not tarih_str:
         return None
     s = str(tarih_str).strip()[:10]
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%Y"):
+    for kalip in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%Y"):
         try:
-            return datetime.datetime.strptime(s, fmt).date()
+            return datetime.strptime(s, kalip).date()
         except ValueError:
             continue
     return None
 
 
-def _kolon_ifadesi(alias: str, kolon: str, varsayilan: str = "0") -> str:
-    if not kolon or kolon in ("0", "''", "'Adet'"):
-        return kolon if kolon else varsayilan
-    return f'{alias}."{kolon}"'
+def _veritabani_yolu_bul() -> Path | None:
+    adaylar = [
+        "stok_takip.db",
+        "muhasebe.db",
+        "on_muhasebe.db",
+        "veritabani.db",
+        "database.db",
+        "stok.db",
+    ]
+    for ad in adaylar:
+        yol = BASE_DIR / ad
+        if yol.is_file():
+            return yol
+    db_dosyalari = sorted(BASE_DIR.glob("*.db"))
+    return db_dosyalari[0] if db_dosyalari else None
 
 
-def _kdv_tutar_ifadesi(s: dict[str, str]) -> str:
-    kolon = s.get("fd_kdv_tutar", "0")
-    if kolon and kolon not in ("0", "''"):
-        return _kolon_ifadesi("fd", kolon, "0")
+def _stok_hareketlerini_cek() -> list[dict[str, Any]]:
+    db_yolu = _veritabani_yolu_bul()
+    if db_yolu is None:
+        return []
 
-    oran = _kolon_ifadesi("fd", s.get("fd_kdv_oran", "0"), "0")
-    toplam = _kolon_ifadesi("fd", s.get("fd_toplam", "0"), "0")
-    return (
-        f"CASE WHEN COALESCE(CAST({oran} AS REAL), 0) > 0 "
-        f"THEN ROUND(COALESCE(CAST({toplam} AS REAL), 0) * "
-        f"CAST({oran} AS REAL) / (100.0 + CAST({oran} AS REAL)), 2) "
-        f"ELSE 0 END"
-    )
+    kayitlar: list[dict[str, Any]] = []
+    try:
+        with sqlite3.connect(str(db_yolu)) as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tablolar = [r[0] for r in cur.fetchall()]
 
+            aday_tablolar = [
+                t for t in tablolar
+                if any(k in t.lower() for k in ("stok_hareket", "fatura", "hareket", "alis", "satis", "stok"))
+                and "kart" not in t.lower()
+            ]
 
-def _fatura_join_sql(s: dict[str, str]) -> tuple[str, str]:
-    if s["fd_stok_ad"]:
-        kolon = s["fd_stok_ad"]
-        stok_ad_expr = f"COALESCE(NULLIF(TRIM(CAST(fd.\"{kolon}\" AS TEXT)), ''), '')"
-    elif s["fd_stok_kod"]:
-        kolon = s["fd_stok_kod"]
-        stok_ad_expr = f"COALESCE(TRIM(CAST(fd.\"{kolon}\" AS TEXT)), '')"
-    else:
-        stok_ad_expr = "''"
+            for tablo in aday_tablolar:
+                cur.execute(f"PRAGMA table_info('{tablo}')")
+                sutunlar = [r[1] for r in cur.fetchall()]
+                sutun_map = {s.lower(): s for s in sutunlar}
 
-    if s["fd_fatura_id"]:
-        fatura_join = f'JOIN FaturaDetay fd ON fd."{s["fd_fatura_id"]}" = fb."{s["fb_id"]}"'
-    elif s["fd_fatura_no"] and s["fb_fis"] != "''":
-        fatura_join = (
-            f'JOIN FaturaDetay fd ON TRIM(CAST(fd."{s["fd_fatura_no"]}" AS TEXT)) = '
-            f'TRIM(CAST(fb."{s["fb_fis"]}" AS TEXT))'
-        )
-    else:
-        fatura_join = "JOIN FaturaDetay fd ON 0"
+                stok_col = next((sutun_map[k] for k in ("stok_adi", "urun_adi", "malzeme_adi", "stok", "urun") if k in sutun_map), None)
+                tutar_col = next((sutun_map[k] for k in ("toplam_tutar", "genel_toplam", "tutar", "net_tutar", "fiyat") if k in sutun_map), None)
+                if not stok_col or not tutar_col:
+                    continue
 
-    join_sql = f"""
-        FROM FaturaBaslik fb
-        {fatura_join}
-    """
-    return join_sql, stok_ad_expr
+                fis_col = next((sutun_map[k] for k in ("fis_no", "fatura_no", "belge_no", "evrak_no", "id") if k in sutun_map), None)
+                tur_col = next((sutun_map[k] for k in ("islem_turu", "hareket_turu", "tur", "tip", "fatura_turu") if k in sutun_map), None)
+                tarih_col = next((sutun_map[k] for k in ("tarih", "islem_tarihi", "fatura_tarihi", "kayit_tarihi") if k in sutun_map), None)
+                miktar_col = next((sutun_map[k] for k in ("miktar", "adet") if k in sutun_map), None)
+                birim_col = next((sutun_map[k] for k in ("birim", "olcu_birimi") if k in sutun_map), None)
+                bfiyat_col = next((sutun_map[k] for k in ("birim_fiyat", "fiyat") if k in sutun_map), None)
+                cari_col = next((sutun_map[k] for k in ("cari_unvan", "cari_adi", "unvan", "firma") if k in sutun_map), None)
 
+                cur.execute(f"SELECT * FROM '{tablo}' ORDER BY rowid DESC LIMIT 500")
+                for row in cur.fetchall():
+                    d = dict(row)
+                    ham_tur = str(d.get(tur_col, "") or "").strip() if tur_col else ""
+                    tur_kucuk = ham_tur.lower()
+                    if any(k in tur_kucuk for k in ("satış", "satis", "çıkış", "cikis")):
+                        tur = "Satış"
+                    elif any(k in tur_kucuk for k in ("alış", "alis", "giriş", "giris")):
+                        tur = "Alış"
+                    else:
+                        tur = ham_tur or ("Alış" if "alis" in tablo.lower() or "giris" in tablo.lower() else "Satış")
 
-def _ortalama_maliyetleri_hesapla(conn: sqlite3.Connection) -> dict[str, Decimal]:
-    ortalama_maliyetler: dict[str, Decimal] = {}
-    tablolar = _mevcut_tablolar(conn)
-    s = _fatura_semasi(conn)
+                    try:
+                        tutar_val = float(d.get(tutar_col) or 0.0)
+                    except (TypeError, ValueError):
+                        tutar_val = 0.0
 
-    maliyet_sorgulari: list[str] = []
-    if "FaturaBaslik" in tablolar and "FaturaDetay" in tablolar:
-        join_sql, stok_ad_expr = _fatura_join_sql(s)
-        tur_expr = _kolon_ifadesi("fb", s["fb_tur"], "''")
-        fiyat_expr = _kolon_ifadesi("fd", s["fd_fiyat"], "0")
-        miktar_expr = _kolon_ifadesi("fd", s["fd_miktar"], "0")
-        maliyet_sorgulari.append(f"""
-            SELECT {stok_ad_expr}, {fiyat_expr}, {miktar_expr}
-            {join_sql}
-            WHERE (TRIM(COALESCE({tur_expr}, '')) IN ('Alış Faturası', 'Faturasız Giriş'))
-        """)
-    if "StokGirisi" in tablolar:
-        sg_cols = _tablo_kolonlari(conn, "StokGirisi")
-        ad_c = _sec_kolon(sg_cols, ["StokAdi", "StokAd", "Adi"], "''")
-        fiy_c = _sec_kolon(sg_cols, ["BirimFiyati", "BirimFiyat", "Fiyat"], "0")
-        mik_c = _sec_kolon(sg_cols, ["Miktar", "Adet"], "0")
-        maliyet_sorgulari.append(
-            f'SELECT "{ad_c}", "{fiy_c}", "{mik_c}" FROM StokGirisi'
-        )
+                    try:
+                        miktar_val = float(d.get(miktar_col) or 0.0) if miktar_col else 0.0
+                    except (TypeError, ValueError):
+                        miktar_val = 0.0
 
-    if not maliyet_sorgulari:
-        return ortalama_maliyetler
+                    try:
+                        bfiyat_val = float(d.get(bfiyat_col) or 0.0) if bfiyat_col else 0.0
+                    except (TypeError, ValueError):
+                        bfiyat_val = 0.0
 
-    tum_alislar = conn.execute(" UNION ALL ".join(maliyet_sorgulari)).fetchall()
-    stok_maliyet_toplam: dict[str, Decimal] = {}
-    stok_adet_toplam: dict[str, Decimal] = {}
+                    kayitlar.append({
+                        "stok_adi": str(d.get(stok_col) or "İsimsiz Ürün"),
+                        "fis_no": str(d.get(fis_col) or "-") if fis_col else "-",
+                        "tur": tur,
+                        "tarih": str(d.get(tarih_col) or "") if tarih_col else "",
+                        "miktar": miktar_val,
+                        "birim": str(d.get(birim_col) or "Adet") if birim_col else "Adet",
+                        "birim_fiyat": bfiyat_val,
+                        "tutar": tutar_val,
+                        "cari": str(d.get(cari_col) or "") if cari_col else "",
+                    })
+                if kayitlar:
+                    break
+    except Exception:
+        return []
 
-    for stok_adi, bfiyat, miktar in tum_alislar:
-        if not stok_adi:
-            continue
-        s_adi = str(stok_adi).strip().casefold()
-        b_fiyat = sayiya_cevir(bfiyat)
-        mik = sayiya_cevir(miktar)
-        if mik > Decimal("0"):
-            stok_maliyet_toplam[s_adi] = (
-                stok_maliyet_toplam.get(s_adi, Decimal("0")) + (b_fiyat * mik)
-            )
-            stok_adet_toplam[s_adi] = (
-                stok_adet_toplam.get(s_adi, Decimal("0")) + mik
-            )
-
-    for s_adi, top_maliyet in stok_maliyet_toplam.items():
-        if stok_adet_toplam.get(s_adi, Decimal("0")) > Decimal("0"):
-            ortalama_maliyetler[s_adi] = top_maliyet / stok_adet_toplam[s_adi]
-
-    return ortalama_maliyetler
+    return kayitlar
 
 
-def stok_raporlarini_yukle(
-    arama: str = "",
-    islem_tipi: str = "Hepsi",
-    tarih_aktif: bool = False,
-    baslangic_tarih: datetime.date | None = None,
-    bitis_tarih: datetime.date | None = None,
-) -> dict[str, Any]:
-    with db_connect() as conn:
-        cur = conn.cursor()
-        tablolar = _mevcut_tablolar(conn)
-        s = _fatura_semasi(conn)
-
-        sorgular: list[str] = []
-        if "FaturaBaslik" in tablolar and "FaturaDetay" in tablolar:
-            join_sql, stok_ad_expr = _fatura_join_sql(s)
-            tur_expr = _kolon_ifadesi("fb", s["fb_tur"], "''")
-            fis_expr = _kolon_ifadesi("fb", s["fb_fis"], "''")
-            tarih_expr = _kolon_ifadesi("fb", s["fb_tarih"], "''")
-            fiyat_expr = _kolon_ifadesi("fd", s["fd_fiyat"], "0")
-            miktar_expr = _kolon_ifadesi("fd", s["fd_miktar"], "0")
-            birim_expr = (
-                f'COALESCE(fd."{s["fd_birim"]}", \'Adet\')'
-                if s["fd_birim"] not in ("0", "''", "'Adet'")
-                else "'Adet'"
-            )
-            kdv_oran_expr = _kolon_ifadesi("fd", s["fd_kdv_oran"], "0")
-            kdv_tutar_expr = _kdv_tutar_ifadesi(s)
-            toplam_expr = _kolon_ifadesi("fd", s["fd_toplam"], "0")
-
-            sorgular.append(f"""
-                SELECT
-                    CASE
-                        WHEN TRIM(COALESCE({tur_expr}, '')) IN ('Alış Faturası', 'Faturasız Giriş') THEN 'Alis'
-                        ELSE 'Satis'
-                    END AS Tip,
-                    {fis_expr} AS FaturaFis,
-                    {stok_ad_expr} AS StokAdi,
-                    {tarih_expr} AS IslemTarihi,
-                    {fiyat_expr} AS BirimFiyati,
-                    {miktar_expr} AS Miktar,
-                    {birim_expr} AS Birim,
-                    {kdv_oran_expr} AS KDV,
-                    {kdv_tutar_expr} AS KDVTutari,
-                    {toplam_expr} AS Toplam
-                {join_sql}
-            """)
-
-        if "StokGirisi" in tablolar:
-            sg_cols = _tablo_kolonlari(conn, "StokGirisi")
-            fis_c = _sec_kolon(sg_cols, ["FaturaFis", "FaturaNo", "FisNo"], "''")
-            ad_c = _sec_kolon(sg_cols, ["StokAdi", "StokAd", "Adi"], "''")
-            tar_c = _sec_kolon(sg_cols, ["IslemTarihi", "Tarih"], "''")
-            fiy_c = _sec_kolon(sg_cols, ["BirimFiyati", "BirimFiyat", "Fiyat"], "0")
-            mik_c = _sec_kolon(sg_cols, ["Miktar", "Adet"], "0")
-            bir_c = _sec_kolon(sg_cols, ["Birim"], "'Adet'")
-            kdv_c = _sec_kolon(sg_cols, ["KDV", "KdvOrani", "KDVOrani"], "0")
-            kdvt_c = _sec_kolon(sg_cols, ["KDVTutari", "KdvTutari"], "0")
-            top_c = _sec_kolon(sg_cols, ["Toplam", "SatirToplami", "Tutar"], "")
-            top_expr = f'"{top_c}"' if top_c else f'("{fiy_c}" * "{mik_c}")'
-            bir_expr = f'COALESCE("{bir_c}", \'Adet\')' if bir_c != "'Adet'" else "'Adet'"
-
-            sorgular.append(f"""
-                SELECT 'Alis' AS Tip,
-                       "{fis_c}" AS FaturaFis,
-                       "{ad_c}" AS StokAdi,
-                       "{tar_c}" AS IslemTarihi,
-                       "{fiy_c}" AS BirimFiyati,
-                       "{mik_c}" AS Miktar,
-                       {bir_expr} AS Birim,
-                       "{kdv_c}" AS KDV,
-                       "{kdvt_c}" AS KDVTutari,
-                       {top_expr} AS Toplam
-                FROM StokGirisi
-            """)
-
-        if "TopluStokSatis" in tablolar:
-            ts_cols = _tablo_kolonlari(conn, "TopluStokSatis")
-            fis_c = _sec_kolon(ts_cols, ["FaturaFis", "FaturaNo", "FisNo"], "''")
-            ad_c = _sec_kolon(ts_cols, ["StokAdi", "StokAd", "Adi"], "''")
-            tar_c = _sec_kolon(ts_cols, ["IslemTarihi", "Tarih"], "''")
-            fiy_c = _sec_kolon(ts_cols, ["BirimFiyati", "BirimFiyat", "Fiyat"], "0")
-            mik_c = _sec_kolon(ts_cols, ["Miktar", "Adet"], "0")
-            bir_c = _sec_kolon(ts_cols, ["Birim"], "'Adet'")
-            kdv_c = _sec_kolon(ts_cols, ["KDV", "KdvOrani", "KDVOrani"], "0")
-            kdvt_c = _sec_kolon(ts_cols, ["KDVTutari", "KdvTutari"], "0")
-            top_c = _sec_kolon(ts_cols, ["Toplam", "SatirToplami", "Tutar"], "0")
-            bir_expr = f'COALESCE("{bir_c}", \'Adet\')' if bir_c != "'Adet'" else "'Adet'"
-
-            sorgular.append(f"""
-                SELECT 'Satis' AS Tip,
-                       "{fis_c}" AS FaturaFis,
-                       "{ad_c}" AS StokAdi,
-                       "{tar_c}" AS IslemTarihi,
-                       "{fiy_c}" AS BirimFiyati,
-                       "{mik_c}" AS Miktar,
-                       {bir_expr} AS Birim,
-                       "{kdv_c}" AS KDV,
-                       "{kdvt_c}" AS KDVTutari,
-                       "{top_c}" AS Toplam
-                FROM TopluStokSatis
-            """)
-
-        rows = (
-            cur.execute(" UNION ALL ".join(sorgular) + " ORDER BY IslemTarihi DESC").fetchall()
-            if sorgular
-            else []
-        )
-        ortalama_maliyetler = _ortalama_maliyetleri_hesapla(conn)
-
-    arama_cf = str(arama or "").strip().casefold()
-    satirlar: list[dict[str, Any]] = []
-
-    alis_ara_toplam = Decimal("0")
-    alis_ara_miktar = Decimal("0")
-    alis_ara_kdv = Decimal("0")
-
-    satis_ara_toplam = Decimal("0")
-    satis_ara_miktar = Decimal("0")
-    satis_ara_kdv = Decimal("0")
-
-    net_kar_zarar = Decimal("0")
-
-    for r in rows:
-        tip_ham = str(r["Tip"] or "Satis").strip()
-        tip_norm = "Alis" if tip_ham == "Alis" else "Satis"
-
-        if islem_tipi == "Alış" and tip_norm != "Alis":
-            continue
-        if islem_tipi == "Satış" and tip_norm != "Satis":
-            continue
-
-        fis_no = str(r["FaturaFis"] or "").strip()
-        stok_adi = str(r["StokAdi"] or "").strip()
-        tarih_ham = r["IslemTarihi"]
-        tarih_obj = _parse_iso_tarih(tarih_ham)
-
-        if tarih_aktif and tarih_obj is not None:
-            if baslangic_tarih and tarih_obj < baslangic_tarih:
-                continue
-            if bitis_tarih and tarih_obj > bitis_tarih:
-                continue
-        elif tarih_aktif and tarih_obj is None:
-            continue
-
-        if arama_cf:
-            if arama_cf not in fis_no.casefold() and arama_cf not in stok_adi.casefold():
-                continue
-
-        val_fiyat = sayiya_cevir(r["BirimFiyati"])
-        val_miktar = sayiya_cevir(r["Miktar"])
-        birim = str(r["Birim"] or "Adet").strip() or "Adet"
-        val_kdv_oran = sayiya_cevir(r["KDV"])
-        val_kdv_tutar = sayiya_cevir(r["KDVTutari"])
-        val_toplam = sayiya_cevir(r["Toplam"])
-        val_kdvsiz = val_toplam - val_kdv_tutar
-
-        if tip_norm == "Alis":
-            alis_ara_miktar += val_miktar
-            alis_ara_kdv += val_kdv_tutar
-            alis_ara_toplam += val_kdvsiz
-        else:
-            satis_ara_miktar += val_miktar
-            satis_ara_kdv += val_kdv_tutar
-            satis_ara_toplam += val_kdvsiz
-
-            birim_maliyet = ortalama_maliyetler.get(stok_adi.casefold(), Decimal("0"))
-            satis_birim_kdvsiz = (
-                (val_kdvsiz / val_miktar) if val_miktar > Decimal("0") else val_fiyat
-            )
-            net_kar_zarar += (satis_birim_kdvsiz - birim_maliyet) * val_miktar
-
-        satirlar.append({
-            "tip": tip_norm,
-            "islem_turu_etiket": "📥 Alış" if tip_norm == "Alis" else "📤 Satış",
-            "fatura_fis": fis_no,
-            "stok_adi": stok_adi,
-            "tarih_tr": format_tarih_tr(tarih_ham),
-            "birim_fiyat": val_fiyat,
-            "miktar": val_miktar,
-            "birim": birim,
-            "kdv_oran": val_kdv_oran,
-            "kdv_tutar": val_kdv_tutar,
-            "toplam": val_toplam,
-        })
-
-    alis_genel_toplam = alis_ara_toplam + alis_ara_kdv
-    satis_genel_toplam = satis_ara_toplam + satis_ara_kdv
-
-    return {
-        "satirlar": satirlar,
-        "toplam_kayit": len(satirlar),
-        "alis_ara_toplam": alis_ara_toplam,
-        "alis_ara_kdv": alis_ara_kdv,
-        "alis_ara_miktar": alis_ara_miktar,
-        "alis_genel_toplam": alis_genel_toplam,
-        "satis_ara_toplam": satis_ara_toplam,
-        "satis_ara_kdv": satis_ara_kdv,
-        "satis_ara_miktar": satis_ara_miktar,
-        "satis_genel_toplam": satis_genel_toplam,
-        "net_kar_zarar": net_kar_zarar,
-    }
-
-
-def stok_raporu_csv_olustur(veri: dict[str, Any], secim: str = "Hepsi") -> bytes:
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow([
-        "İşlem Türü",
-        "Fatura Fiş",
-        "Stok Adı",
-        "İşlem Tarihi",
-        "Birim Fiyatı",
-        "Stok Miktarı",
-        "Birim",
-        "KDV %",
-        "KDV Tutarı",
-        "Toplam",
-    ])
-
-    top_miktar = Decimal("0")
-    top_kdv = Decimal("0")
-    top_tutar = Decimal("0")
-
-    for s in veri.get("satirlar", []):
-        if secim == "Alış" and s["tip"] != "Alis":
-            continue
-        if secim == "Satış" and s["tip"] != "Satis":
-            continue
-
-        top_miktar += s["miktar"]
-        top_kdv += s["kdv_tutar"]
-        top_tutar += s["toplam"]
-
-        writer.writerow([
-            "Alış" if s["tip"] == "Alis" else "Satış",
-            s["fatura_fis"],
-            s["stok_adi"],
-            s["tarih_tr"],
-            tl_format(s["birim_fiyat"]),
-            tl_format(s["miktar"]),
-            s["birim"],
-            tl_format(s["kdv_oran"]),
-            tl_format(s["kdv_tutar"]),
-            tl_format(s["toplam"]),
-        ])
-
-    writer.writerow([])
-    writer.writerow(["Rapor Türü", secim.upper()])
-    writer.writerow(["Miktar Toplamı", f"{tl_format(top_miktar)} Br"])
-    writer.writerow(["KDV Toplamı", f"{tl_format(top_kdv)} ₺"])
-    writer.writerow(["Genel Toplam", f"{tl_format(top_tutar)} ₺"])
-    return buf.getvalue().encode("utf-8-sig")
-
-
-def _stok_tablo_html_render(satirlar: list[dict[str, Any]]) -> None:
-    th_cells = []
-    for col in TABLO_KOLONLARI:
-        align = "right" if col in SAYISAL_KOLONLAR else "left"
-        th_cells.append(f'<th style="text-align:{align};">{html.escape(col)}</th>')
-
-    tr_list = []
-    for s in satirlar:
-        hucre_degerleri = {
-            "İşlem Türü": s["islem_turu_etiket"],
-            "Fatura Fiş": s["fatura_fis"],
-            "Stok Adı": s["stok_adi"],
-            "İşlem Tarihi": s["tarih_tr"],
-            "Birim Fiyatı": tl_format(s["birim_fiyat"]),
-            "Stok Miktarı": tl_format(s["miktar"]),
-            "Birim": s["birim"],
-            "KDV": tl_format(s["kdv_oran"]),
-            "KDV Tutarı": tl_format(s["kdv_tutar"]),
-            "Toplam": tl_format(s["toplam"]),
-        }
-        td_cells = []
-        for col in TABLO_KOLONLARI:
-            metin = str(hucre_degerleri.get(col) or "")
-            if col in SAYISAL_KOLONLAR:
-                td_cells.append(f'<td class="sr-sayi">{html.escape(metin)}</td>')
-            else:
-                td_cells.append(f'<td class="sr-metin">{html.escape(metin)}</td>')
-        tr_list.append(f"<tr>{''.join(td_cells)}</tr>")
-
+def _stil_ekle():
     st.markdown(
-        f"""
+        """
         <style>
-        .sr-tablo-sarici {{
-            width: 100%;
-            overflow-x: auto;
-            -webkit-overflow-scrolling: touch;
-            margin-bottom: 0.75rem;
-        }}
-        table.sr-tablo {{
-            width: 100%;
-            border-collapse: collapse;
-            font-variant-numeric: tabular-nums;
-            font-size: 0.9rem;
-        }}
-        table.sr-tablo th,
-        table.sr-tablo td {{
-            padding: 7px 10px;
-            border-bottom: 1px solid rgba(128, 128, 128, 0.25);
-            white-space: nowrap;
-        }}
-        table.sr-tablo th {{
+        .sr-baslik-kutu {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 0.65rem;
+        }
+        .sr-baslik-sol {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+        }
+        .sr-baslik-ikon {
+            width: 38px;
+            height: 38px;
+            border-radius: 11px;
+            background: linear-gradient(135deg, #236477 0%, #174957 100%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #ffffff;
+            box-shadow: 0 4px 10px rgba(35, 100, 119, 0.25);
+        }
+        .sr-baslik-metin {
+            font-size: 1.15rem;
+            font-weight: 800;
+            color: #0f172a;
+            line-height: 1.15;
+        }
+        .sr-baslik-alt {
+            font-size: 0.72rem;
+            color: #64748b;
+            font-weight: 600;
+        }
+        .sr-kayit-rozet {
+            background: #eff6ff;
+            color: #1e3a8a;
+            border: 1px solid #bfdbfe;
+            padding: 0.25rem 0.6rem;
+            border-radius: 999px;
+            font-size: 0.74rem;
+            font-weight: 800;
+        }
+        /* Üst 2x2 Kompakt KPI Izgarası */
+        .sr-kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.55rem;
+            margin: 0.55rem 0 0.75rem 0;
+        }
+        .sr-kpi-kart {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 0.65rem 0.75rem;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+        .sr-kpi-kart.alis {
+            border-left: 4px solid #f97316;
+            background: #fff7ed;
+        }
+        .sr-kpi-kart.satis {
+            border-left: 4px solid #2563eb;
+            background: #eff6ff;
+        }
+        .sr-kpi-kart.kar {
+            border-left: 4px solid #16a34a;
+            background: #f0fdf4;
+        }
+        .sr-kpi-kart.zarar {
+            border-left: 4px solid #dc2626;
+            background: #fef2f2;
+        }
+        .sr-kpi-etiket {
+            font-size: 0.71rem;
             font-weight: 700;
-            background-color: rgba(105, 105, 105, 0.22);
-        }}
-        table.sr-tablo td.sr-sayi {{
-            text-align: right !important;
-        }}
-        table.sr-tablo td.sr-metin {{
-            text-align: left !important;
-        }}
+            color: #475569;
+        }
+        .sr-kpi-deger {
+            font-size: 1.02rem;
+            font-weight: 800;
+            color: #0f172a;
+            font-variant-numeric: tabular-nums;
+        }
+        .sr-kpi-alt {
+            font-size: 0.68rem;
+            font-weight: 700;
+        }
+        /* Mobil Hareket Kartları */
+        .sr-hareket-kart {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 0.72rem 0.85rem;
+            margin-bottom: 0.55rem;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+        }
+        .sr-hareket-ust {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 0.5rem;
+            margin-bottom: 0.35rem;
+        }
+        .sr-urun-adi {
+            font-size: 0.88rem;
+            font-weight: 800;
+            color: #0f172a;
+            line-height: 1.25;
+        }
+        .sr-tur-rozet {
+            padding: 0.18rem 0.55rem;
+            border-radius: 999px;
+            font-size: 0.68rem;
+            font-weight: 800;
+            white-space: nowrap;
+        }
+        .sr-tur-rozet.alis {
+            background: #ffedd5;
+            color: #c2410c;
+        }
+        .sr-tur-rozet.satis {
+            background: #dbeafe;
+            color: #1d4ed8;
+        }
+        .sr-hareket-orta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.45rem;
+            font-size: 0.73rem;
+            color: #64748b;
+            font-weight: 600;
+            margin-bottom: 0.4rem;
+        }
+        .sr-hareket-alt {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-top: 1px dashed #e2e8f0;
+            padding-top: 0.38rem;
+            font-size: 0.76rem;
+        }
+        .sr-tutar-vurgulu {
+            font-size: 0.92rem;
+            font-weight: 800;
+            color: #0f172a;
+            font-variant-numeric: tabular-nums;
+        }
+        /* Mobil ekranda tarih ve filtre sütunlarını yan yana tut */
+        @media (max-width: 900px) {
+            [data-testid="stHorizontalBlock"] {
+                display: grid !important;
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                gap: 0.45rem !important;
+            }
+            [data-testid="stHorizontalBlock"] > div {
+                width: 100% !important;
+                min-width: 0 !important;
+                flex: none !important;
+            }
+        }
         </style>
-        <div class="sr-tablo-sarici">
-            <table class="sr-tablo">
-                <thead><tr>{''.join(th_cells)}</tr></thead>
-                <tbody>{''.join(tr_list)}</tbody>
-            </table>
-        </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def stok_raporlari_bileseni():
-    st.subheader("📊 Stok Raporları")
+def stok_raporlari_bileseni() -> None:
+    _stil_ekle()
 
-    today = datetime.date.today()
-    default_bas = today.replace(day=1)
+    tum_kayitlar = _stok_hareketlerini_cek()
 
-    c1, c2 = st.columns([3, 1])
-    with c1:
+    st.markdown(
+        f"""
+        <div class="sr-baslik-kutu">
+            <div class="sr-baslik-sol">
+                <div class="sr-baslik-ikon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="sr-baslik-metin">Stok Raporları</div>
+                    <div class="sr-baslik-alt">Alış, Satış ve Net Kâr Analizi</div>
+                </div>
+            </div>
+            <div class="sr-kayit-rozet">{len(tum_kayitlar)} Toplam</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Arama ve İşlem Türü Yan Yana
+    c_ara, c_tur = st.columns([1.4, 1.0], gap="small")
+    with c_ara:
         arama_metni = st.text_input(
             "Stok Adı veya Fiş No Ara",
-            placeholder="Stok adı veya fatura fiş numarası girin...",
-            key="sr_arama_input",
-        )
-    with c2:
-        islem_tipi = st.selectbox(
+            placeholder="Stok adı veya fiş no...",
+            key="sr_arama",
+        ).strip().lower()
+    with c_tur:
+        islem_turu = st.selectbox(
             "İşlem Türü",
             options=["Hepsi", "Alış", "Satış"],
-            key="sr_tip_select",
+            key="sr_islem_turu",
         )
 
-    t1, t2, t3 = st.columns([1, 1, 1])
-    with t1:
-        tarih_aktif = st.checkbox("Tarih Aralığı Filtresi", value=False, key="sr_tarih_aktif")
-    with t2:
-        bas_tarih = st.date_input(
+    tarih_filtre_aktif = st.checkbox("Tarih Aralığı Filtresi", value=False, key="sr_tarih_aktif")
+
+    bugun = date.today()
+    ay_basi = bugun.replace(day=1)
+    c_bas, c_bit = st.columns(2, gap="small")
+    with c_bas:
+        baslangic_tarihi = st.date_input(
             "Başlangıç Tarihi",
-            value=default_bas,
+            value=ay_basi,
             format="DD.MM.YYYY",
-            disabled=not tarih_aktif,
-            key="sr_bas_tarih",
+            disabled=not tarih_filtre_aktif,
+            key="sr_baslangic",
         )
-    with t3:
-        bit_tarih = st.date_input(
+    with c_bit:
+        bitis_tarihi = st.date_input(
             "Bitiş Tarihi",
-            value=today,
+            value=bugun,
             format="DD.MM.YYYY",
-            disabled=not tarih_aktif,
-            key="sr_bit_tarih",
+            disabled=not tarih_filtre_aktif,
+            key="sr_bitis",
         )
 
-    try:
-        veri = stok_raporlarini_yukle(
-            arama=arama_metni,
-            islem_tipi=islem_tipi,
-            tarih_aktif=tarih_aktif,
-            baslangic_tarih=bas_tarih if tarih_aktif else None,
-            bitis_tarih=bit_tarih if tarih_aktif else None,
+    # Filtreleme
+    filtrelenmis: list[dict[str, Any]] = []
+    for k in tum_kayitlar:
+        if arama_metni:
+            hedef = f"{k['stok_adi']} {k['fis_no']} {k['cari']}".lower()
+            if arama_metni not in hedef:
+                continue
+        if islem_turu != "Hepsi" and k["tur"] != islem_turu:
+            continue
+        if tarih_filtre_aktif:
+            t_obj = _tarih_objesi(k["tarih"])
+            if t_obj is not None and not (baslangic_tarihi <= t_obj <= bitis_tarihi):
+                continue
+        filtrelenmis.append(k)
+
+    alis_kayitlari = [k for k in filtrelenmis if k["tur"] == "Alış"]
+    satis_kayitlari = [k for k in filtrelenmis if k["tur"] == "Satış"]
+
+    alis_toplam = sum(k["tutar"] for k in alis_kayitlari)
+    satis_toplam = sum(k["tutar"] for k in satis_kayitlari)
+    net_kar = satis_toplam - alis_toplam
+
+    kar_sinif = "kar" if net_kar >= 0 else "zarar"
+    kar_renk = "#16a34a" if net_kar >= 0 else "#dc2626"
+    kar_etiket = "↑ Kâr Durumu" if net_kar >= 0 else "↓ Zarar Durumu"
+
+    # 2x2 Kompakt KPI Kartları
+    st.markdown(
+        f"""
+        <div class="sr-kpi-grid">
+            <div class="sr-kpi-kart">
+                <span class="sr-kpi-etiket">Toplam Kayıt</span>
+                <span class="sr-kpi-deger">{len(filtrelenmis)}</span>
+                <span class="sr-kpi-alt" style="color:#64748b;">{len(alis_kayitlari)} Alış · {len(satis_kayitlari)} Satış</span>
+            </div>
+            <div class="sr-kpi-kart {kar_sinif}">
+                <span class="sr-kpi-etiket">Net Kâr Durumu</span>
+                <span class="sr-kpi-deger" style="color:{kar_renk};">{_tr_sayi(net_kar)} ₺</span>
+                <span class="sr-kpi-alt" style="color:{kar_renk};">{kar_etiket}</span>
+            </div>
+            <div class="sr-kpi-kart alis">
+                <span class="sr-kpi-etiket">Alış Genel Toplam</span>
+                <span class="sr-kpi-deger">{_tr_sayi(alis_toplam)} ₺</span>
+                <span class="sr-kpi-alt" style="color:#c2410c;">Stok Giriş Tutarı</span>
+            </div>
+            <div class="sr-kpi-kart satis">
+                <span class="sr-kpi-etiket">Satış Genel Toplam</span>
+                <span class="sr-kpi-deger">{_tr_sayi(satis_toplam)} ₺</span>
+                <span class="sr-kpi-alt" style="color:#1d4ed8;">Stok Çıkış Tutarı</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.expander("📊 Alış ve Satış Kırılım Detayları", expanded=False):
+        alis_miktar = sum(k["miktar"] for k in alis_kayitlari)
+        satis_miktar = sum(k["miktar"] for k in satis_kayitlari)
+        st.markdown(
+            f"""
+            - **Alış İşlem Adedi:** {len(alis_kayitlari)} adet ({_tr_sayi(alis_miktar)} birim) — **{_tr_sayi(alis_toplam)} ₺**
+            - **Satış İşlem Adedi:** {len(satis_kayitlari)} adet ({_tr_sayi(satis_miktar)} birim) — **{_tr_sayi(satis_toplam)} ₺**
+            - **Net Fark (Satış - Alış):** **{_tr_sayi(net_kar)} ₺**
+            """
         )
-    except Exception as exc:
-        st.error(f"Stok raporları yüklenemedi:\n{exc}")
+
+    if not filtrelenmis:
+        st.info("Seçili kriterlere uygun stok hareket kaydı bulunamadı.")
         return
 
-    satirlar = veri["satirlar"]
-    net_kar_zarar: Decimal = veri["net_kar_zarar"]
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Toplam Kayıt", str(veri["toplam_kayit"]))
-    m2.metric("Alış Genel Toplam", f"{tl_format(veri['alis_genel_toplam'])} ₺")
-    m3.metric("Satış Genel Toplam", f"{tl_format(veri['satis_genel_toplam'])} ₺")
-    if net_kar_zarar >= Decimal("0"):
-        m4.metric("Net Kâr Durumu", f"{tl_format(abs(net_kar_zarar))} ₺", delta="Kâr Durumu")
-    else:
-        m4.metric(
-            "Net Zarar Durumu",
-            f"-{tl_format(abs(net_kar_zarar))} ₺",
-            delta="Zarar Durumu",
-            delta_color="inverse",
+    # Mobil Hareket Kartları Listesi
+    kartlar_html: list[str] = []
+    for k in filtrelenmis[:100]:
+        tur_sinif = "alis" if k["tur"] == "Alış" else "satis"
+        tarih_goster = _tr_tarih(k["tarih"]) or "-"
+        miktar_bilgi = f"{_tr_sayi(k['miktar'])} {html.escape(k['birim'])}" if k["miktar"] else "-"
+        cari_bilgi = f" • {html.escape(k['cari'])}" if k["cari"] else ""
+        kartlar_html.append(
+            f"""
+            <div class="sr-hareket-kart">
+                <div class="sr-hareket-ust">
+                    <span class="sr-urun-adi">{html.escape(k['stok_adi'])}</span>
+                    <span class="sr-tur-rozet {tur_sinif}">{html.escape(k['tur'])}</span>
+                </div>
+                <div class="sr-hareket-orta">
+                    <span>Fiş: #{html.escape(k['fis_no'])}</span>
+                    <span>• {tarih_goster}</span>
+                    <span>{cari_bilgi}</span>
+                </div>
+                <div class="sr-hareket-alt">
+                    <span style="color:#475569; font-weight:600;">Miktar: <strong>{miktar_bilgi}</strong></span>
+                    <span class="sr-tutar-vurgulu">{_tr_sayi(k['tutar'])} ₺</span>
+                </div>
+            </div>
+            """
         )
 
-    with st.expander("Alış ve Satış Kırılım Detayları", expanded=False):
-        k1, k2 = st.columns(2)
-        with k1:
-            st.markdown("**📥 Alış Detayları**")
-            st.write(f"• KDV'siz Toplam: **{tl_format(veri['alis_ara_toplam'])} ₺**")
-            st.write(f"• KDV Toplamı: **{tl_format(veri['alis_ara_kdv'])} ₺**")
-            st.write(f"• Miktar Toplamı: **{tl_format(veri['alis_ara_miktar'])} Br**")
-            st.write(f"• Genel Toplam: **{tl_format(veri['alis_genel_toplam'])} ₺**")
-        with k2:
-            st.markdown("**📤 Satış Detayları**")
-            st.write(f"• KDV'siz Toplam: **{tl_format(veri['satis_ara_toplam'])} ₺**")
-            st.write(f"• KDV Toplamı: **{tl_format(veri['satis_ara_kdv'])} ₺**")
-            st.write(f"• Miktar Toplamı: **{tl_format(veri['satis_ara_miktar'])} Br**")
-            st.write(f"• Genel Toplam: **{tl_format(veri['satis_genel_toplam'])} ₺**")
-
-    if satirlar:
-        _stok_tablo_html_render(satirlar)
-
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            st.download_button(
-                "📥 Tüm Hareketleri İndir (CSV)",
-                data=stok_raporu_csv_olustur(veri, secim="Hepsi"),
-                file_name="Stok_Hareket_Raporu_Hepsi.csv",
-                mime="text/csv",
-                width="stretch",
-                key="sr_csv_hepsi",
-            )
-        with d2:
-            st.download_button(
-                "📥 Sadece Alışları İndir (CSV)",
-                data=stok_raporu_csv_olustur(veri, secim="Alış"),
-                file_name="Stok_Hareket_Raporu_Alis.csv",
-                mime="text/csv",
-                width="stretch",
-                key="sr_csv_alis",
-            )
-        with d3:
-            st.download_button(
-                "📥 Sadece Satışları İndir (CSV)",
-                data=stok_raporu_csv_olustur(veri, secim="Satış"),
-                file_name="Stok_Hareket_Raporu_Satis.csv",
-                mime="text/csv",
-                width="stretch",
-                key="sr_csv_satis",
-            )
-    else:
-        st.info("Seçili kriterlere uygun stok hareket kaydı bulunamadı.")
-
-
-def main():
-    st.set_page_config(
-        page_title="Stok Raporları",
-        page_icon="📊",
-        layout="wide",
-        initial_sidebar_state="collapsed",
-    )
-    stok_raporlari_bileseni()
-
-
-if __name__ == "__main__":
-    main()
+    st.markdown("".join(kartlar_html), unsafe_allow_html=True)

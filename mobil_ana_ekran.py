@@ -1,4 +1,3 @@
-
 # -*- coding: utf-8 -*-
 """STOK TAKİP PROGRAMI ekran düzenini ve tüm butonları içeren mobil uyumlu Streamlit paneli."""
 from __future__ import annotations
@@ -7,15 +6,19 @@ import html
 import importlib
 import importlib.util
 import os
+import sys
 import traceback
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 os.chdir(str(BASE_DIR))
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 st.set_page_config(
     page_title="STOK TAKİP PROGRAMI",
@@ -42,7 +45,7 @@ WEB_MODUL_ADLARI = (
     "yilsonuraporu_web",
 )
 
-# 3x3 Mobil Kart Düzeni İçin Sıralı Menü ve Renk/İkon Eşleşmeleri
+# 3 Sütunlu Mobil Kart Düzeni İçin Sıralı Menü ve Renk/İkon Eşleşmeleri
 MOBIL_KART_MENUSU: list[tuple[str, str, str, str]] = [
     ("Stok Kartı Ekle", "StokKarti", "stok_ekle", "#3B82F6"),
     ("Cari Hesaplar", "MusteriCarileri", "cari", "#22C55E"),
@@ -82,7 +85,7 @@ TUM_EKRANLAR: list[str] = list(EKRAN_BASLIKLARI.keys())
 WEB_EKRAN_HARITASI: dict[str, tuple[str, str]] = {
     "Ay Sonu Raporu": ("aysonunetraporum_web", "ay_sonu_raporu_bileseni"),
     "Gider Yonetimi": ("aysonunetraporum_web", "gider_yonetimi_bileseni"),
-    "CariRaporlarim": ("cariraporlarim_web", "cari_raporlarim_bileseni"),
+    "CariRaporlarim": ("cariraporlarim_web", "cari_raporlari_bileseni"),
     "MusteriCarileri": ("mustericarileri_web", "musteri_carileri_bileseni"),
     "FaturaGirisEkrani": ("faturagirisekrani_web", "fatura_giris_ekrani_bileseni"),
     "FaturaCikisEkrani": ("faturacikisekrani_web", "fatura_cikis_ekrani_bileseni"),
@@ -126,6 +129,10 @@ KORUNACAK_STATE_ANAHTARLARI = {
     "sayfa_modu",
     "modul_cache_bust",
 }
+
+
+def _ekran_url(ekran_kodu: str) -> str:
+    return f"?ekran={quote(ekran_kodu, safe='')}"
 
 
 def svg_ikon_getir(ikon_adi: str, renk: str) -> str:
@@ -216,10 +223,39 @@ def tablo_goster(
     st.markdown(tablo_html, unsafe_allow_html=True)
 
 
+def _cariraporlarim_fonksiyon_yukle(sinif_adi: str, etiket: str):
+    dosya_yolu = BASE_DIR / "cariraporlarim_web.py"
+    if not dosya_yolu.is_file():
+        MODUL_HATALARI[etiket] = f"Dosya bulunamadı: {dosya_yolu}"
+        return None
+    try:
+        modul_kimligi = "dinamik_web_cariraporlarim_web"
+        spec = importlib.util.spec_from_file_location(modul_kimligi, str(dosya_yolu))
+        if spec is None or spec.loader is None:
+            MODUL_HATALARI[etiket] = f"Spec oluşturulamadı: {dosya_yolu}"
+            return None
+        modul = importlib.util.module_from_spec(spec)
+        sys.modules[modul_kimligi] = modul
+        spec.loader.exec_module(modul)
+        MODUL_HATALARI.pop(etiket, None)
+        return (
+            getattr(modul, "cari_raporlari_bileseni", None)
+            or getattr(modul, "cari_raporlarim_bileseni", None)
+            or getattr(modul, sinif_adi, None)
+        )
+    except Exception:
+        MODUL_HATALARI[etiket] = traceback.format_exc()
+        return None
+
+
 def modul_yukle(modul_adi: str, sinif_adi: str, etiket: str | None = None):
     etiket = etiket or modul_adi
+    if modul_adi.strip().lower() in {"cariraporlarim", "cariraporlarim_web", "cari_raporlarim_bileseni"}:
+        return _cariraporlarim_fonksiyon_yukle(sinif_adi, etiket)
+
     try:
         modul = importlib.import_module(modul_adi)
+        MODUL_HATALARI.pop(etiket, None)
         return getattr(modul, sinif_adi)
     except Exception:
         MODUL_HATALARI[etiket] = traceback.format_exc()
@@ -242,17 +278,17 @@ def dosyadan_sinif_yukle(dosya_adlari: list[str], sinif_adi: str, etiket: str):
                 continue
 
             modul = importlib.util.module_from_spec(spec)
-            sys.modules[modul_kimligi] = modul  # Dataclass vb. yapılar için şart
+            sys.modules[modul_kimligi] = modul
             spec.loader.exec_module(modul)
 
             sinif = getattr(modul, sinif_adi, None)
-            if isinstance(sinif, type):  # Sadece sınıf olduğundan emin olur
+            if isinstance(sinif, type):
                 return sinif
             hatalar.append(f"{ad}: '{sinif_adi}' sınıfı bulunamadı")
         except Exception:
             hatalar.append(f"{ad}:\n{traceback.format_exc()}")
 
-    yedek = modul_yukle("finans", sinif_adi, etiket)  # "finasn" düzeltildi
+    yedek = modul_yukle("finans", sinif_adi, etiket)
     if yedek is not None:
         return yedek
 
@@ -298,6 +334,7 @@ def web_servislerini_yukle(_cache_bust: int = 0) -> dict[str, object | None]:
                 yuklenenler[mod_adi] = None
                 continue
             modul = importlib.util.module_from_spec(spec)
+            sys.modules[mod_adi] = modul
             spec.loader.exec_module(modul)
             MODUL_HATALARI.pop(mod_adi, None)
             yuklenenler[mod_adi] = modul
@@ -624,9 +661,10 @@ def mobil_stil_uygula():
 def _web_bileseni_cagir(modul_adi: str, fn_adi: str, cache_bust: int) -> bool:
     web_mods = web_servislerini_yukle(cache_bust)
     mod = web_mods.get(modul_adi)
-    if mod is not None and hasattr(mod, fn_adi):
+    fn = getattr(mod, fn_adi, None) if mod is not None else None
+    if callable(fn):
         try:
-            getattr(mod, fn_adi)()
+            fn()
             return True
         except Exception as exc:
             st.error(f"`{modul_adi}.{fn_adi}` çalıştırılırken hata oluştu: {exc}")
@@ -702,7 +740,7 @@ def _ana_menu_gorunumu():
     for etiket, kod, ikon_adi, renk in MOBIL_KART_MENUSU:
         svg_kod = svg_ikon_getir(ikon_adi, renk)
         kartlar_html.append(
-            f'<a href="?ekran={html.escape(kod)}" target="_self" class="gib-menu-item">'
+            f'<a href="{_ekran_url(kod)}" target="_self" class="gib-menu-item">'
             f'<div>{svg_kod}</div>'
             f'<span class="gib-menu-yazi">{html.escape(etiket)}</span>'
             f'</a>'
@@ -716,13 +754,13 @@ def _ana_menu_gorunumu():
                 <span style="color:#236477; font-size:0.75rem;">14 Aktif Modül</span>
             </div>
             <div class="gib-ozet-alt-grid">
-                <a href="?ekran=Kasa Durumu" target="_self" style="text-decoration:none;">
+                <a href="{_ekran_url('Kasa Durumu')}" target="_self" style="text-decoration:none;">
                     <div class="gib-mini-kutu">
                         <div style="font-size:0.72rem; color:#64748b; font-weight:600;">Kasa & Nakit</div>
                         <div style="font-size:0.86rem; font-weight:800; color:#0d9488; margin-top:2px;">Kasayı Gör →</div>
                     </div>
                 </a>
-                <a href="?ekran=Finansal Durum" target="_self" style="text-decoration:none;">
+                <a href="{_ekran_url('Finansal Durum')}" target="_self" style="text-decoration:none;">
                     <div class="gib-mini-kutu">
                         <div style="font-size:0.72rem; color:#64748b; font-weight:600;">Vade & Cari</div>
                         <div style="font-size:0.86rem; font-weight:800; color:#236477; margin-top:2px;">Finansal Durum →</div>
@@ -749,7 +787,7 @@ def _modul_ekran_gorunumu(secili_ekran: str, moduller: dict[str, object], cache_
             st.rerun()
     with ust_col2:
         st.markdown(
-            f'<div class="aktif-ekran-rozet">{baslik}</div>',
+            f'<div class="aktif-ekran-rozet">{html.escape(baslik)}</div>',
             unsafe_allow_html=True,
         )
 
@@ -786,7 +824,7 @@ def main():
         f"""
         <div class="gib-ust-bar" style="padding-bottom:{alt_padding};">
             <div class="gib-ust-sol">
-                <div class="gib-hosgeldin">Mobil Stok, Cari & Finans Paneli</div>
+                <div class="gib-hosgeldin">Hoş Geldin Ayhan Arslan • Stok, Cari & Finans</div>
                 <div class="gib-unvan">STOK TAKİP PROGRAMI</div>
             </div>
             <div class="gib-tarih-rozet">{tr_tarih(date.today())}</div>
@@ -803,19 +841,28 @@ def main():
     # Sabit Alt Gezinme Barı
     aktif_mod = st.session_state.sayfa_modu
     aktif_ekr = st.session_state.aktif_ekran
+    cls_menu = " aktif" if aktif_mod == "menu" else ""
+    cls_satis = " aktif" if aktif_mod == "ekran" and aktif_ekr == "FaturaCikisEkrani" else ""
+    cls_alis = " aktif" if aktif_mod == "ekran" and aktif_ekr == "FaturaGirisEkrani" else ""
+    cls_tahsilat = " aktif" if aktif_mod == "ekran" and aktif_ekr == "Tahsilat_Modulu" else ""
+    cls_kasa = " aktif" if aktif_mod == "ekran" and aktif_ekr == "Kasa Durumu" else ""
+
     st.markdown(
         f"""
         <div class="gib-bottom-nav">
-            <a href="?ekran=MENU" target="_self" class="gib-nav-btn {'aktif' if aktif_mod == 'menu' else ''}">
+            <a href="{_ekran_url('MENU')}" target="_self" class="gib-nav-btn{cls_menu}">
                 <span>🏠</span><span>Ana Menü</span>
             </a>
-            <a href="?ekran=FaturaCikisEkrani" target="_self" class="gib-nav-btn {'aktif' if aktif_mod == 'ekran' and aktif_ekr == 'FaturaCikisEkrani' else ''}">
+            <a href="{_ekran_url('FaturaCikisEkrani')}" target="_self" class="gib-nav-btn{cls_satis}">
                 <span>📤</span><span>Stok Satış</span>
             </a>
-            <a href="?ekran=Tahsilat_Modulu" target="_self" class="gib-nav-btn {'aktif' if aktif_mod == 'ekran' and aktif_ekr == 'Tahsilat_Modulu' else ''}">
+            <a href="{_ekran_url('FaturaGirisEkrani')}" target="_self" class="gib-nav-btn{cls_alis}">
+                <span>📥</span><span>Stok Alış</span>
+            </a>
+            <a href="{_ekran_url('Tahsilat_Modulu')}" target="_self" class="gib-nav-btn{cls_tahsilat}">
                 <span>💰</span><span>Tahsilat</span>
             </a>
-            <a href="?ekran=Kasa Durumu" target="_self" class="gib-nav-btn {'aktif' if aktif_mod == 'ekran' and aktif_ekr == 'Kasa Durumu' else ''}">
+            <a href="{_ekran_url('Kasa Durumu')}" target="_self" class="gib-nav-btn{cls_kasa}">
                 <span>🏦</span><span>Kasa</span>
             </a>
         </div>
@@ -839,7 +886,6 @@ def main():
 
 
 if __name__ == "__main__":
-    import sys
     from streamlit.web import cli as stcli
 
     if os.environ.get("STREAMLIT_RUNNING") == "1":
