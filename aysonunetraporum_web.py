@@ -1,737 +1,500 @@
 # -*- coding: utf-8 -*-
-"""
-AysonuNetRaporum.py mantığını temel alan Streamlit uyumlu Ay Sonu Raporu ve Gider Yönetimi.
-"""
-
+"""Ay Sonu İşletme Kâr / Zarar Raporu ve Gider Yönetimi - Mobil Uyumlu Streamlit Modülü."""
 from __future__ import annotations
 
-import csv
 import html
-import io
 import sqlite3
-from contextlib import contextmanager
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "Veritabani.db"
-
-GIDER_KATEGORILERI = [
-    "Kira", "Personel", "Elektrik", "Su", "Doğalgaz",
-    "İnternet / Telefon", "Nakliye", "Akaryakıt", "Bakım / Onarım",
-    "Ofis / Kırtasiye", "Vergi / Harç", "Banka / Komisyon", "Diğer",
-]
-
-ZERO = Decimal("0")
-CENT = Decimal("0.01")
-HUNDRED = Decimal("100")
 
 
-def D(value: Any) -> Decimal:
-    """SQLite veya Python sayısal değerini güvenli Decimal'e dönüştürür."""
-    if value is None or value == "":
-        return ZERO
-    if isinstance(value, Decimal):
-        return value
-    return Decimal(str(value))
-
-
-def yuvarla(value: Decimal) -> Decimal:
-    return value.quantize(CENT, rounding=ROUND_HALF_UP)
-
-
-def para_formatla(value: Any) -> str:
-    """Türkçe para biçimi: 1.234.567,89"""
+def _tr_sayi(deger: float | int | None, ondalik: int = 2) -> str:
+    if deger is None:
+        return "0,00"
     try:
-        amount = yuvarla(D(value))
-    except (InvalidOperation, ValueError, TypeError):
-        amount = ZERO
-    text = f"{amount:,.2f}"
-    return text.replace(",", "X").replace(".", ",").replace("X", ".")
+        sayi = float(deger)
+    except (TypeError, ValueError):
+        return str(deger)
+    fmt = f"{sayi:,.{ondalik}f}"
+    return fmt.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def sayiya_cevir(value: Any) -> Decimal:
-    """Türkçe veya standart para metnini Decimal'e dönüştürür."""
-    if value is None:
-        return ZERO
-    text = str(value).strip()
-    text = text.replace("₺", "").replace("TL", "").replace("tl", "")
-    text = text.replace(" ", "")
-    if not text:
-        return ZERO
-
-    if "," in text:
-        text = text.replace(".", "").replace(",", ".")
-    elif text.count(".") > 1:
-        text = text.replace(".", "")
-    elif "." in text:
-        left, right = text.split(".", 1)
-        if len(right) == 3 and len(left.lstrip("+-")) <= 3:
-            text = left + right
-
-    try:
-        result = Decimal(text)
-    except InvalidOperation as exc:
-        raise ValueError(f"Geçersiz tutar: {value}") from exc
-    if not result.is_finite():
-        raise ValueError(f"Geçersiz tutar: {value}")
-    return result
-
-
-def tarih_iso(value: Any) -> str:
-    """GG.AA.YYYY, YYYY-MM-DD veya date/datetime nesnesini YYYY-MM-DD yapar."""
-    if isinstance(value, datetime):
-        return value.strftime("%Y-%m-%d")
-    if isinstance(value, date):
-        return value.strftime("%Y-%m-%d")
-    text = str(value or "").strip()
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%Y-%m-%d %H:%M:%S"):
-        try:
-            return datetime.strptime(text[:19], fmt).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-    raise ValueError("Tarih GG.AA.YYYY biçiminde olmalıdır.")
-
-
-def tarih_tr(value: Any) -> str:
-    if value is None or value == "":
+def _tr_tarih(tarih_degeri: str | date | datetime | None) -> str:
+    if not tarih_degeri:
         return ""
-    if isinstance(value, (date, datetime)):
-        return value.strftime("%d.%m.%Y")
-    s = str(value).strip()[:10]
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y"):
+    if isinstance(tarih_degeri, (datetime, date)):
+        return tarih_degeri.strftime("%d.%m.%Y")
+    s = str(tarih_degeri).strip()[:10]
+    for kalip in ("%Y-%m-%d", "%d.%m.%Y"):
         try:
-            return datetime.strptime(s, fmt).strftime("%d.%m.%Y")
+            return datetime.strptime(s, kalip).strftime("%d.%m.%Y")
         except ValueError:
             continue
-    return str(value)
+    return str(tarih_degeri)
 
 
-def tur_siniflandir(value: Any) -> str:
-    """Fatura türünü alis/satis/alis_iade/satis_iade/diger olarak sınıflandırır."""
-    text = (
-        str(value or "")
-        .casefold()
-        .replace("ı", "i")
-        .replace("ş", "s")
-        .replace("ğ", "g")
+def _db_bul() -> Path | None:
+    oncelikli = ["stok_takip.db", ]
+    for ad in oncelikli:
+        p = BASE_DIR / ad
+        if p.is_file():
+            return p
+    db_dosyalari = sorted(BASE_DIR.glob("*.db"))
+    return db_dosyalari[0] if db_dosyalari else None
+
+
+def _gider_tablosu_hazirla(conn: sqlite3.Connection) -> str:
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    tablolar = [r[0] for r in cur.fetchall()]
+    for aday in ("giderler", "isletme_giderleri", "gider_kayitlari", "masraflar"):
+        for t in tablolar:
+            if t.lower() == aday:
+                return t
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS isletme_giderleri (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tarih TEXT NOT NULL,
+            kategori TEXT DEFAULT 'Genel Gider',
+            aciklama TEXT,
+            tutar REAL NOT NULL DEFAULT 0
+        )
+        """
     )
-    if "alis" in text and "iade" in text:
-        return "alis_iade"
-    if "satis" in text and "iade" in text:
-        return "satis_iade"
-    if "alis" in text or "giris" in text:
-        return "alis"
-    if "satis" in text or "cikis" in text:
-        return "satis"
-    return "diger"
+    conn.commit()
+    return "isletme_giderleri"
 
 
-def _tablo_kolonlari(conn: sqlite3.Connection, tablo_adi: str) -> set[str]:
-    return {row["name"] for row in conn.execute(f'PRAGMA table_info("{tablo_adi}")')}
+def _tablo_kolonlari(conn: sqlite3.Connection, tablo: str) -> list[str]:
+    cur = conn.cursor()
+    cur.execute(f"PRAGMA table_info([{tablo}])")
+    return [r[1] for r in cur.fetchall()]
 
 
-def _html_tablo_render(
-    satirlar: list[dict[str, Any]],
-    kolonlar: tuple[str, ...],
-    sayisal_kolonlar: set[str],
-) -> None:
-    th_cells = []
-    for col in kolonlar:
-        align = "right" if col in sayisal_kolonlar else "left"
-        th_cells.append(f'<th style="text-align:{align};">{html.escape(col)}</th>')
+def _kolon_sec(kolonlar: list[str], adaylar: tuple[str, ...]) -> str | None:
+    alt_harita = {k.lower(): k for k in kolonlar}
+    for aday in adaylar:
+        if aday in alt_harita:
+            return alt_harita[aday]
+    for aday in adaylar:
+        for k_low, k_orig in alt_harita.items():
+            if aday in k_low:
+                return k_orig
+    return None
 
-    tr_list = []
-    for satir in satirlar:
-        td_cells = []
-        for col in kolonlar:
-            metin = str(satir.get(col) or "")
-            if col in sayisal_kolonlar:
-                td_cells.append(f'<td class="asr-sayi">{html.escape(metin)}</td>')
-            else:
-                td_cells.append(f'<td class="asr-metin">{html.escape(metin)}</td>')
-        tr_list.append(f"<tr>{''.join(td_cells)}</tr>")
+
+def _verileri_hesapla(bas_tarih: date, bit_tarih: date) -> dict[str, Any]:
+    sonuc: dict[str, Any] = {
+        "toplam_alis": 0.0,
+        "toplam_satis": 0.0,
+        "satilan_mal_maliyeti": 0.0,
+        "brut_kar": 0.0,
+        "toplam_gider": 0.0,
+        "net_kar": 0.0,
+        "gider_listesi": [],
+        "db_durum": True,
+    }
+    db_yolu = _db_bul()
+    if db_yolu is None:
+        sonuc["db_durum"] = False
+        return sonuc
+
+    bas_str = bas_tarih.strftime("%Y-%m-%d")
+    bit_str = bit_tarih.strftime("%Y-%m-%d")
+
+    try:
+        with sqlite3.connect(str(db_yolu)) as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tablolar = [r[0] for r in cur.fetchall()]
+
+            # 1) Stok / Fatura hareketlerinden alış, satış ve maliyet hesaplama
+            hareket_tablo = None
+            for aday in ("stok_hareketleri", "fatura_detay", "faturalar", "stok_hareket", "hareketler"):
+                for t in tablolar:
+                    if aday in t.lower():
+                        hareket_tablo = t
+                        break
+                if hareket_tablo:
+                    break
+
+            if hareket_tablo:
+                kols = _tablo_kolonlari(conn, hareket_tablo)
+                c_tarih = _kolon_sec(kols, ("tarih", "fatura_tarihi", "islem_tarihi", "date"))
+                c_tur = _kolon_sec(kols, ("islem_turu", "tur", "tip", "fatura_turu", "yon"))
+                c_tutar = _kolon_sec(kols, ("kdv_haric_tutar", "ara_toplam", "matrah", "tutar", "toplam_tutar", "genel_toplam"))
+                c_maliyet = _kolon_sec(kols, ("maliyet", "maliyet_tutari", "birim_maliyet", "alis_tutari"))
+                c_miktar = _kolon_sec(kols, ("miktar", "adet"))
+
+                if c_tur and c_tutar:
+                    sorgu = f"SELECT * FROM [{hareket_tablo}]"
+                    params: list[Any] = []
+                    if c_tarih:
+                        sorgu += f" WHERE substr([{c_tarih}], 1, 10) BETWEEN ? AND ?"
+                        params = [bas_str, bit_str]
+                    cur.execute(sorgu, params)
+                    for row in cur.fetchall():
+                        tur_val = str(row[c_tur] or "").lower()
+                        try:
+                            tutar_val = float(row[c_tutar] or 0)
+                        except (TypeError, ValueError):
+                            tutar_val = 0.0
+
+                        if any(k in tur_val for k in ("alış", "alis", "giriş", "giris")):
+                            sonuc["toplam_alis"] += tutar_val
+                        elif any(k in tur_val for k in ("satış", "satis", "çıkış", "cikis")):
+                            sonuc["toplam_satis"] += tutar_val
+                            if c_maliyet and row[c_maliyet] is not None:
+                                try:
+                                    m_val = float(row[c_maliyet] or 0)
+                                    if "birim" in c_maliyet.lower() and c_miktar:
+                                        m_val *= float(row[c_miktar] or 1)
+                                    sonuc["satilan_mal_maliyeti"] += m_val
+                                except (TypeError, ValueError):
+                                    pass
+
+            # 2) İşletme giderlerini çekme
+            gider_tablo = _gider_tablosu_hazirla(conn)
+            g_kols = _tablo_kolonlari(conn, gider_tablo)
+            gc_tarih = _kolon_sec(g_kols, ("tarih", "islem_tarihi", "date"))
+            gc_kat = _kolon_sec(g_kols, ("kategori", "gider_turu", "tur", "baslik"))
+            gc_acik = _kolon_sec(g_kols, ("aciklama", "not", "detay"))
+            gc_tutar = _kolon_sec(g_kols, ("tutar", "miktar", "ucret"))
+
+            if gc_tutar:
+                g_sorgu = f"SELECT * FROM [{gider_tablo}]"
+                g_params: list[Any] = []
+                if gc_tarih:
+                    g_sorgu += f" WHERE substr([{gc_tarih}], 1, 10) BETWEEN ? AND ? ORDER BY [{gc_tarih}] DESC"
+                    g_params = [bas_str, bit_str]
+                cur.execute(g_sorgu, g_params)
+                for grow in cur.fetchall():
+                    try:
+                        gt = float(grow[gc_tutar] or 0)
+                    except (TypeError, ValueError):
+                        gt = 0.0
+                    sonuc["toplam_gider"] += gt
+                    sonuc["gider_listesi"].append(
+                        {
+                            "id": grow["id"] if "id" in grow.keys() else None,
+                            "tarih": _tr_tarih(grow[gc_tarih]) if gc_tarih else "",
+                            "kategori": str(grow[gc_kat] or "Genel Gider") if gc_kat else "Genel Gider",
+                            "aciklama": str(grow[gc_acik] or "") if gc_acik else "",
+                            "tutar": gt,
+                        }
+                    )
+    except Exception:
+        pass
+
+    sonuc["brut_kar"] = sonuc["toplam_satis"] - sonuc["satilan_mal_maliyeti"]
+    sonuc["net_kar"] = sonuc["brut_kar"] - sonuc["toplam_gider"]
+    return sonuc
+
+
+def _gider_ekle(tarih_val: date, kategori: str, aciklama: str, tutar: float) -> bool:
+    db_yolu = _db_bul()
+    if db_yolu is None:
+        db_yolu = BASE_DIR / "stok_takip.db"
+    try:
+        with sqlite3.connect(str(db_yolu)) as conn:
+            gider_tablo = _gider_tablosu_hazirla(conn)
+            kols = _tablo_kolonlari(conn, gider_tablo)
+            c_tarih = _kolon_sec(kols, ("tarih", "islem_tarihi")) or "tarih"
+            c_kat = _kolon_sec(kols, ("kategori", "gider_turu", "tur"))
+            c_acik = _kolon_sec(kols, ("aciklama", "not", "detay"))
+            c_tutar = _kolon_sec(kols, ("tutar", "miktar")) or "tutar"
+
+            alanlar = [c_tarih, c_tutar]
+            degerler: list[Any] = [tarih_val.strftime("%Y-%m-%d"), float(tutar)]
+            if c_kat:
+                alanlar.append(c_kat)
+                degerler.append(kategori.strip() or "Genel Gider")
+            if c_acik:
+                alanlar.append(c_acik)
+                degerler.append(aciklama.strip())
+
+            soru_isaretleri = ", ".join(["?"] * len(alanlar))
+            kolon_str = ", ".join(f"[{a}]" for a in alanlar)
+            conn.execute(f"INSERT INTO [{gider_tablo}] ({kolon_str}) VALUES ({soru_isaretleri})", degerler)
+            conn.commit()
+            return True
+    except Exception as exc:
+        st.error(f"Gider kaydedilemedi: {exc}")
+        return False
+
+
+def _stil_uygula() -> None:
+    st.markdown(
+        """
+        <style>
+        /* Mobil ekranda tarih ve butonları yan yana tut */
+        div[data-testid="stHorizontalBlock"] {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 0.5rem !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div {
+            width: 100% !important;
+            min-width: 0 !important;
+        }
+        .asr-hero {
+            background: linear-gradient(135deg, #236477 0%, #154654 100%);
+            border-radius: 16px;
+            padding: 1.05rem 1.15rem;
+            color: #ffffff;
+            box-shadow: 0 8px 20px -6px rgba(21, 70, 84, 0.38);
+            margin-bottom: 0.75rem;
+            position: relative;
+            overflow: hidden;
+        }
+        .asr-hero-ust {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 0.76rem;
+            color: #bae6fd;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+        }
+        .asr-hero-rozet {
+            padding: 0.18rem 0.55rem;
+            border-radius: 999px;
+            font-size: 0.70rem;
+            font-weight: 800;
+        }
+        .asr-hero-tutar {
+            font-size: 1.65rem;
+            font-weight: 900;
+            margin: 0.3rem 0 0.15rem 0;
+            letter-spacing: -0.02em;
+            font-variant-numeric: tabular-nums;
+        }
+        .asr-hero-alt {
+            font-size: 0.73rem;
+            color: #e2e8f0;
+            opacity: 0.92;
+        }
+        .asr-kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.55rem;
+            margin-bottom: 0.75rem;
+        }
+        .asr-kpi-kart {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 13px;
+            padding: 0.72rem 0.8rem;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+        }
+        .asr-kpi-etiket {
+            font-size: 0.71rem;
+            font-weight: 700;
+            color: #64748b;
+            margin-bottom: 0.22rem;
+            line-height: 1.2;
+        }
+        .asr-kpi-deger {
+            font-size: 1.02rem;
+            font-weight: 800;
+            color: #0f172a;
+            font-variant-numeric: tabular-nums;
+        }
+        .asr-sol-yesil { border-left: 4px solid #0d9488; }
+        .asr-sol-mavi { border-left: 4px solid #2563eb; }
+        .asr-sol-turuncu { border-left: 4px solid #ea580c; }
+        .asr-sol-kirmizi { border-left: 4px solid #e11d48; }
+        .asr-gider-kart {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-left: 4px solid #e11d48;
+            border-radius: 12px;
+            padding: 0.65rem 0.8rem;
+            margin-bottom: 0.45rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        .asr-gider-baslik {
+            font-size: 0.82rem;
+            font-weight: 700;
+            color: #0f172a;
+        }
+        .asr-gider-alt {
+            font-size: 0.72rem;
+            color: #64748b;
+            margin-top: 2px;
+        }
+        .asr-gider-tutar {
+            font-size: 0.88rem;
+            font-weight: 800;
+            color: #e11d48;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .asr-bilgi-not {
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            color: #1e3a8a;
+            border-radius: 12px;
+            padding: 0.7rem 0.85rem;
+            font-size: 0.76rem;
+            line-height: 1.45;
+            margin-top: 0.45rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def gider_yonetimi_bileseni() -> None:
+    """Ana menüden doğrudan Gider Yönetimi açıldığında çalışır."""
+    _stil_uygula()
+    st.markdown("### 💸 İşletme Gider Yönetimi")
+    _gider_formu_ve_listesi(varsayilan_acik=True)
+
+
+def _gider_formu_ve_listesi(varsayilan_acik: bool = False, gider_listesi: list[dict[str, Any]] | None = None) -> None:
+    with st.expander("➕ Yeni İşletme Gideri Ekle", expanded=varsayilan_acik):
+        c1, c2 = st.columns(2)
+        with c1:
+            g_tarih = st.date_input("Gider Tarihi", value=date.today(), format="DD.MM.YYYY", key="asr_gider_tarih")
+        with c2:
+            g_kat = st.selectbox(
+                "Gider Türü",
+                ["Kira & Aidat", "Elektrik / Su / İnternet", "Personel & Yemek", "Yakıt & Nakliye", "Vergi & Muhasebe", "Diğer Giderler"],
+                key="asr_gider_kat",
+            )
+        g_tutar = st.number_input("Gider Tutarı (₺)", min_value=0.0, step=50.0, format="%.2f", key="asr_gider_tutar")
+        g_aciklama = st.text_input("Açıklama (İsteğe Bağlı)", placeholder="Örn: Dükkan elektrik faturası", key="asr_gider_acik")
+        if st.button("💾 Gideri Kaydet", type="primary", key="asr_gider_kaydet_btn", use_container_width=True):
+            if g_tutar <= 0:
+                st.warning("Lütfen 0'dan büyük bir gider tutarı girin.")
+            elif _gider_ekle(g_tarih, g_kat, g_aciklama, g_tutar):
+                st.success("İşletme gideri başarıyla kaydedildi.")
+                st.rerun()
+
+    if gider_listesi:
+        st.markdown(f"<div style='font-size:0.78rem; font-weight:800; color:#475569; margin:0.4rem 0;'>Dönem Gider Kalemleri ({len(gider_listesi)} Kayıt)</div>", unsafe_allow_html=True)
+        for item in gider_listesi:
+            acik = f" • {html.escape(item['aciklama'])}" if item.get("aciklama") else ""
+            st.markdown(
+                f"""
+                <div class="asr-gider-kart">
+                    <div>
+                        <div class="asr-gider-baslik">{html.escape(item['kategori'])}</div>
+                        <div class="asr-gider-alt">{html.escape(item['tarih'])}{acik}</div>
+                    </div>
+                    <div class="asr-gider-tutar">-{_tr_sayi(item['tutar'])} ₺</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
+def ay_sonu_raporu_bileseni() -> None:
+    """Ay Sonu İşletme Kâr / Zarar Raporu ana bileşeni."""
+    _stil_uygula()
+
+    bugun = date.today()
+    ay_basi = bugun.replace(day=1)
 
     st.markdown(
+        "<div style='font-size:1.15rem; font-weight:800; color:#0f172a; margin-bottom:0.45rem;'>📊 Ay Sonu İşletme Kâr / Zarar</div>",
+        unsafe_allow_html=True,
+    )
+
+    # Başlangıç & Bitiş Tarihi Yan Yana
+    col1, col2 = st.columns(2)
+    with col1:
+        bas_tarih = st.date_input("Başlangıç Tarihi", value=ay_basi, format="DD.MM.YYYY", key="asr_bas_tarih")
+    with col2:
+        bit_tarih = st.date_input("Bitiş Tarihi", value=bugun, format="DD.MM.YYYY", key="asr_bit_tarih")
+
+    if bas_tarih > bit_tarih:
+        st.error("Başlangıç tarihi bitiş tarihinden büyük olamaz.")
+        return
+
+    btn_col1, btn_col2 = st.columns(2)
+    with btn_col1:
+        st.button("🔄 Raporla", type="primary", key="asr_raporla_btn", use_container_width=True)
+    with btn_col2:
+        gider_goster = st.toggle("💸 Gider Yönetimi", value=False, key="asr_gider_toggle")
+
+    veri = _verileri_hesapla(bas_tarih, bit_tarih)
+
+    if gider_goster:
+        _gider_formu_ve_listesi(varsayilan_acik=True, gider_listesi=veri["gider_listesi"])
+
+    net_kar = veri["net_kar"]
+    brut_kar = veri["brut_kar"]
+
+    if net_kar > 0:
+        durum_metni = "NET KÂR"
+        rozet_stil = "background:rgba(16,185,129,0.22); color:#6ee7b7; border:1px solid rgba(110,231,183,0.4);"
+        tutar_renk = "#6ee7b7"
+    elif net_kar < 0:
+        durum_metni = "NET ZARAR"
+        rozet_stil = "background:rgba(244,63,94,0.25); color:#fda4af; border:1px solid rgba(253,164,175,0.4);"
+        tutar_renk = "#fda4af"
+    else:
+        durum_metni = "DENGEDE"
+        rozet_stil = "background:rgba(255,255,255,0.16); color:#f8fafc; border:1px solid rgba(255,255,255,0.28);"
+        tutar_renk = "#ffffff"
+
+    brut_renk = "#0d9488" if brut_kar >= 0 else "#e11d48"
+
+    # Üst Hero Kart: İşletme Net Kârı
+    st.markdown(
         f"""
-        <style>
-        .asr-tablo-sarici {{
-            width: 100%;
-            overflow-x: auto;
-            -webkit-overflow-scrolling: touch;
-            margin-bottom: 0.75rem;
-        }}
-        table.asr-tablo {{
-            width: 100%;
-            border-collapse: collapse;
-            font-variant-numeric: tabular-nums;
-            font-size: 0.9rem;
-        }}
-        table.asr-tablo th,
-        table.asr-tablo td {{
-            padding: 7px 10px;
-            border-bottom: 1px solid rgba(128, 128, 128, 0.25);
-            white-space: nowrap;
-        }}
-        table.asr-tablo th {{
-            font-weight: 700;
-            background-color: rgba(105, 105, 105, 0.22);
-        }}
-        table.asr-tablo td.asr-sayi {{
-            text-align: right !important;
-        }}
-        table.asr-tablo td.asr-metin {{
-            text-align: left !important;
-        }}
-        </style>
-        <div class="asr-tablo-sarici">
-            <table class="asr-tablo">
-                <thead><tr>{''.join(th_cells)}</tr></thead>
-                <tbody>{''.join(tr_list)}</tbody>
-            </table>
+        <div class="asr-hero">
+            <div class="asr-hero-ust">
+                <span>İŞLETME NET KÂRI</span>
+                <span class="asr-hero-rozet" style="{rozet_stil}">{durum_metni}</span>
+            </div>
+            <div class="asr-hero-tutar" style="color:{tutar_renk};">{_tr_sayi(net_kar)} ₺</div>
+            <div class="asr-hero-alt">{_tr_tarih(bas_tarih)} – {_tr_tarih(bit_tarih)} Dönem Özeti</div>
+        </div>
+
+        <div class="asr-kpi-grid">
+            <div class="asr-kpi-kart asr-sol-yesil">
+                <div class="asr-kpi-etiket">Toplam Satış (KDV Hariç)</div>
+                <div class="asr-kpi-deger" style="color:#0d9488;">{_tr_sayi(veri['toplam_satis'])} ₺</div>
+            </div>
+            <div class="asr-kpi-kart asr-sol-mavi">
+                <div class="asr-kpi-etiket">Toplam Alış (KDV Hariç)</div>
+                <div class="asr-kpi-deger" style="color:#1d4ed8;">{_tr_sayi(veri['toplam_alis'])} ₺</div>
+            </div>
+            <div class="asr-kpi-kart asr-sol-turuncu">
+                <div class="asr-kpi-etiket">Satılan Malın Maliyeti</div>
+                <div class="asr-kpi-deger">{_tr_sayi(veri['satilan_mal_maliyeti'])} ₺</div>
+            </div>
+            <div class="asr-kpi-kart asr-sol-yesil">
+                <div class="asr-kpi-etiket">Brüt Kâr</div>
+                <div class="asr-kpi-deger" style="color:{brut_renk};">{_tr_sayi(brut_kar)} ₺</div>
+            </div>
+        </div>
+
+        <div class="asr-kpi-kart asr-sol-kirmizi" style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+                <div class="asr-kpi-etiket" style="margin-bottom:0;">Toplam İşletme Gideri</div>
+                <div style="font-size:0.70rem; color:#94a3b8;">{len(veri['gider_listesi'])} gider kaydı</div>
+            </div>
+            <div class="asr-kpi-deger" style="color:#e11d48; font-size:1.12rem;">{_tr_sayi(veri['toplam_gider'])} ₺</div>
+        </div>
+
+        <div class="asr-bilgi-not">
+            <strong>Hesaplama Formülü:</strong> KDV hariç net satış − satılan malın maliyeti − seçilen dönemde kaydedilmiş işletme giderleri. Stok maliyeti hareketli ağırlıklı ortalama yöntemiyledir.
         </div>
         """,
         unsafe_allow_html=True,
     )
-
-
-@contextmanager
-def db_connect():
-    """Veritabanı bağlantısını ve transaction'ı güvenli yönetir."""
-    if not DB_PATH.is_file():
-        raise FileNotFoundError(
-            f"Veritabanı bulunamadı:\n{DB_PATH}\n\n"
-            "Veritabani.db dosyasını bu uygulama ile aynı klasöre koyun."
-        )
-
-    conn = sqlite3.connect(str(DB_PATH), timeout=20)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 20000")
-    try:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS Giderler (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                Tarih TEXT NOT NULL,
-                GiderTuru TEXT NOT NULL,
-                Tutar REAL NOT NULL DEFAULT 0.0,
-                OdemeSekli TEXT DEFAULT 'Nakit',
-                Aciklama TEXT DEFAULT ''
-            )"""
-        )
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def _gider_id_kolonu(conn: sqlite3.Connection) -> str:
-    cols = _tablo_kolonlari(conn, "Giderler")
-    return "Id" if "Id" in cols else "GiderID"
-
-
-def giderleri_getir() -> list[dict[str, Any]]:
-    with db_connect() as conn:
-        id_col = _gider_id_kolonu(conn)
-        rows = conn.execute(
-            f"""SELECT {id_col} AS GiderId, Tarih, GiderTuru, Tutar, Aciklama
-                FROM Giderler
-                ORDER BY DATE(Tarih) DESC, {id_col} DESC"""
-        ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def gider_kaydet(tarih_str: str, tur: str, aciklama: str, tutar_metni: str) -> None:
-    if not tur or not tur.strip():
-        raise ValueError("Lütfen gider türünü seçin.")
-    tarih_val = tarih_iso(tarih_str)
-    tutar = sayiya_cevir(tutar_metni)
-    if tutar <= ZERO:
-        raise ValueError("Gider tutarı sıfırdan büyük olmalıdır.")
-    tutar_float = float(yuvarla(tutar))
-
-    with db_connect() as conn:
-        cols = _tablo_kolonlari(conn, "Giderler")
-        if "OdemeSekli" in cols:
-            conn.execute(
-                "INSERT INTO Giderler (Tarih, GiderTuru, Tutar, OdemeSekli, Aciklama) VALUES (?, ?, ?, ?, ?)",
-                (tarih_val, tur.strip(), tutar_float, "Nakit", (aciklama or "").strip()),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO Giderler (Tarih, GiderTuru, Aciklama, Tutar) VALUES (?, ?, ?, ?)",
-                (tarih_val, tur.strip(), (aciklama or "").strip(), tutar_float),
-            )
-
-
-def gider_guncelle(gider_id: int, tarih_str: str, tur: str, aciklama: str, tutar_metni: str) -> None:
-    if not tur or not tur.strip():
-        raise ValueError("Lütfen gider türünü seçin.")
-    tarih_val = tarih_iso(tarih_str)
-    tutar = sayiya_cevir(tutar_metni)
-    if tutar <= ZERO:
-        raise ValueError("Gider tutarı sıfırdan büyük olmalıdır.")
-    tutar_float = float(yuvarla(tutar))
-
-    with db_connect() as conn:
-        id_col = _gider_id_kolonu(conn)
-        cur = conn.execute(
-            f"""UPDATE Giderler
-                SET Tarih = ?, GiderTuru = ?, Aciklama = ?, Tutar = ?
-                WHERE {id_col} = ?""",
-            (tarih_val, tur.strip(), (aciklama or "").strip(), tutar_float, int(gider_id)),
-        )
-        if cur.rowcount == 0:
-            raise ValueError("Seçilen gider kaydı bulunamadı.")
-
-
-def gider_sil_kayit(gider_id: int) -> None:
-    with db_connect() as conn:
-        id_col = _gider_id_kolonu(conn)
-        conn.execute(f"DELETE FROM Giderler WHERE {id_col} = ?", (int(gider_id),))
-
-
-def _fatura_hareketlerini_hesapla(conn: sqlite3.Connection, bitis_iso: str, baslangic_iso: str):
-    """Tüm geçmişi kronolojik işleyerek dönem satış maliyetini hesaplar."""
-    rows = conn.execute(
-        """SELECT
-               f.Id AS FaturaID,
-               f.Tarih AS IslemTarihi,
-               f.FaturaNo AS FaturaFisNo,
-               f.FaturaTipi AS IslemTuru,
-               COALESCE(m.Unvan, f.TicariUnvan, 'Cari Yok') AS Unvan,
-               d.Id AS DetayID,
-               COALESCE(s.Id, 0) AS StokID,
-               d.StokKod AS StokKod,
-               d.BirimFiyat AS BirimFiyati,
-               d.Miktar AS Miktar,
-               d.KdvOrani AS KdvOrani,
-               d.Tutar AS SatirToplami
-           FROM FaturaBaslik f
-           LEFT JOIN Musteriler m ON TRIM(m.CariKod) = TRIM(f.MKod)
-           LEFT JOIN FaturaDetay d ON TRIM(d.FaturaNo) = TRIM(f.FaturaNo)
-           LEFT JOIN StokKarti s ON TRIM(s.StokKod) = TRIM(d.StokKod)
-           WHERE DATE(f.Tarih) <= DATE(?)
-           ORDER BY DATE(f.Tarih), f.Id, d.Id""",
-        (bitis_iso,),
-    ).fetchall()
-
-    invoices: dict[int, dict[str, Any]] = {}
-    stock: dict[str, dict[str, Decimal]] = {}
-    last_average: dict[str, Decimal] = {}
-    period_cogs = ZERO
-    unresolved_qty = ZERO
-    unresolved_stocks: set[str] = set()
-
-    for row in rows:
-        invoice_id = int(row["FaturaID"])
-        invoice = invoices.setdefault(invoice_id, {
-            "FaturaID": invoice_id,
-            "Tarih": row["IslemTarihi"],
-            "FisNo": row["FaturaFisNo"] or "",
-            "Tur": row["IslemTuru"] or "",
-            "Unvan": row["Unvan"] or "Cari Yok",
-            "KdvHaric": ZERO,
-            "Kdv": ZERO,
-            "KdvDahil": ZERO,
-            "MaliyetBelirsiz": False,
-        })
-
-        if row["DetayID"] is None:
-            continue
-
-        quantity = D(row["Miktar"])
-        unit_price = D(row["BirimFiyati"])
-        kdv_rate = D(row["KdvOrani"])
-        line_total = D(row["SatirToplami"])
-
-        if line_total == ZERO and quantity > ZERO and unit_price > ZERO:
-            net = quantity * unit_price
-            vat = (net * kdv_rate) / HUNDRED
-            line_total = net + vat
-        else:
-            if kdv_rate > ZERO:
-                net = line_total / (Decimal("1") + (kdv_rate / HUNDRED))
-                vat = line_total - net
-            else:
-                net = line_total
-                vat = ZERO
-
-        invoice["KdvHaric"] += net
-        invoice["Kdv"] += vat
-        invoice["KdvDahil"] += line_total
-
-        movement = tur_siniflandir(row["IslemTuru"])
-        stock_key = str(row["StokKod"] or row["StokID"] or "").strip()
-        if not stock_key or quantity <= ZERO:
-            continue
-
-        state = stock.setdefault(stock_key, {"qty": ZERO, "value": ZERO})
-        current_qty = state["qty"]
-        current_value = state["value"]
-        average = (
-            current_value / current_qty
-            if current_qty > ZERO
-            else last_average.get(stock_key, ZERO)
-        )
-
-        if movement == "alis":
-            state["qty"] += quantity
-            state["value"] += quantity * unit_price
-            if state["qty"] > ZERO:
-                last_average[stock_key] = state["value"] / state["qty"]
-
-        elif movement == "satis":
-            available = max(state["qty"], ZERO)
-            costed_qty = min(quantity, available)
-            sale_cost = costed_qty * average
-            state["qty"] = max(state["qty"] - costed_qty, ZERO)
-            state["value"] = max(state["value"] - sale_cost, ZERO)
-            if state["qty"] > ZERO:
-                last_average[stock_key] = state["value"] / state["qty"]
-            if baslangic_iso <= str(row["IslemTarihi"])[:10] <= bitis_iso:
-                period_cogs += sale_cost
-            missing = quantity - costed_qty
-            if missing > ZERO:
-                if baslangic_iso <= str(row["IslemTarihi"])[:10] <= bitis_iso:
-                    unresolved_qty += missing
-                    unresolved_stocks.add(stock_key)
-                    invoice["MaliyetBelirsiz"] = True
-
-        elif movement == "alis_iade":
-            returned_qty = min(quantity, max(state["qty"], ZERO))
-            reduction = returned_qty * average
-            state["qty"] = max(state["qty"] - returned_qty, ZERO)
-            state["value"] = max(state["value"] - reduction, ZERO)
-            if quantity > returned_qty and baslangic_iso <= str(row["IslemTarihi"])[:10] <= bitis_iso:
-                unresolved_qty += quantity - returned_qty
-                unresolved_stocks.add(stock_key)
-
-        elif movement == "satis_iade":
-            return_cost = last_average.get(stock_key, average)
-            if return_cost <= ZERO:
-                if baslangic_iso <= str(row["IslemTarihi"])[:10] <= bitis_iso:
-                    unresolved_qty += quantity
-                    unresolved_stocks.add(stock_key)
-                    invoice["MaliyetBelirsiz"] = True
-            else:
-                state["qty"] += quantity
-                state["value"] += quantity * return_cost
-                last_average[stock_key] = (
-                    state["value"] / state["qty"] if state["qty"] > ZERO else return_cost
-                )
-            if baslangic_iso <= str(row["IslemTarihi"])[:10] <= bitis_iso and return_cost > ZERO:
-                period_cogs -= quantity * return_cost
-
-    period_invoices = []
-    for invoice in invoices.values():
-        invoice_date = str(invoice["Tarih"] or "")[:10]
-        if baslangic_iso <= invoice_date <= bitis_iso:
-            kind = tur_siniflandir(invoice["Tur"])
-            sign = Decimal("-1") if kind in ("alis_iade", "satis_iade") else Decimal("1")
-            invoice["KdvHaric"] *= sign
-            invoice["Kdv"] *= sign
-            invoice["KdvDahil"] *= sign
-            period_invoices.append(invoice)
-
-    period_invoices.sort(key=lambda item: (str(item["Tarih"]), item["FaturaID"]), reverse=True)
-    return period_invoices, yuvarla(period_cogs), unresolved_qty, unresolved_stocks
-
-
-def rapor_verisi_uret(baslangic_str: str, bitis_str: str) -> dict[str, Any]:
-    start_iso = tarih_iso(baslangic_str)
-    end_iso = tarih_iso(bitis_str)
-    if start_iso > end_iso:
-        raise ValueError("Başlangıç tarihi bitiş tarihinden büyük olamaz.")
-
-    with db_connect() as conn:
-        invoices, cogs, unresolved_qty, unresolved_stocks = _fatura_hareketlerini_hesapla(
-            conn, end_iso, start_iso
-        )
-        expense_row = conn.execute(
-            """SELECT COALESCE(SUM(Tutar), 0)
-               FROM Giderler
-               WHERE DATE(Tarih) BETWEEN DATE(?) AND DATE(?)""",
-            (start_iso, end_iso),
-        ).fetchone()
-        total_expense = D(expense_row[0] if expense_row else 0)
-
-    total_purchase = ZERO
-    total_sales = ZERO
-    tablo_satirlari = []
-
-    for invoice in invoices:
-        kind = tur_siniflandir(invoice["Tur"])
-        amount = invoice["KdvHaric"]
-        if kind in ("alis", "alis_iade"):
-            total_purchase += amount
-        elif kind in ("satis", "satis_iade"):
-            total_sales += amount
-
-        kind_text = f'{invoice["Tur"]} *' if invoice["MaliyetBelirsiz"] else str(invoice["Tur"] or "")
-        tablo_satirlari.append({
-            "İşlem Tarihi": tarih_tr(invoice["Tarih"]),
-            "Fatura / Fiş No": str(invoice["FisNo"]),
-            "Cari Unvanı": str(invoice["Unvan"]),
-            "İşlem Türü": kind_text,
-            "KDV Hariç Tutar": f"{para_formatla(invoice['KdvHaric'])} ₺",
-            "KDV Tutarı": f"{para_formatla(invoice['Kdv'])} ₺",
-            "KDV Dahil Tutar": f"{para_formatla(invoice['KdvDahil'])} ₺",
-        })
-
-    gross_profit = total_sales - cogs
-    net_profit = gross_profit - total_expense
-
-    return {
-        "satirlar": tablo_satirlari,
-        "alis": total_purchase,
-        "satis": total_sales,
-        "maliyet": cogs,
-        "brut_kar": gross_profit,
-        "gider": total_expense,
-        "net_kar": None if unresolved_qty > ZERO else net_profit,
-        "net_kar_ham": net_profit,
-        "maliyet_eksik_miktar": unresolved_qty,
-        "maliyet_eksik_stoklar": sorted(str(x) for x in unresolved_stocks),
-    }
-
-
-def csv_icerigi_olustur(sonuc: dict[str, Any]) -> bytes:
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    kolonlar = [
-        "İşlem Tarihi", "Fatura / Fiş No", "Cari Unvanı", "İşlem Türü",
-        "KDV Hariç Tutar", "KDV Tutarı", "KDV Dahil Tutar",
-    ]
-    writer.writerow(kolonlar)
-    for r in sonuc["satirlar"]:
-        writer.writerow([
-            str(r.get(c, "")).replace(" ₺", "")
-            for c in kolonlar
-        ])
-
-    writer.writerow([])
-    net_text = (
-        "İşletme Net Kârı: HESAPLANAMADI"
-        if sonuc["net_kar"] is None
-        else f"İşletme Net Kârı: {para_formatla(sonuc['net_kar'])} ₺"
-    )
-    ozet_satirlari = [
-        f"Toplam Alış (KDV Hariç): {para_formatla(sonuc['alis'])} ₺",
-        f"Toplam Satış (KDV Hariç): {para_formatla(sonuc['satis'])} ₺",
-        f"Satılan Malın Maliyeti: {para_formatla(sonuc['maliyet'])} ₺",
-        f"Brüt Kâr: {para_formatla(sonuc['brut_kar'])} ₺",
-        f"Toplam İşletme Gideri: {para_formatla(sonuc['gider'])} ₺",
-        net_text,
-    ]
-    for sat in ozet_satirlari:
-        writer.writerow([sat])
-
-    return buf.getvalue().encode("utf-8-sig")
-
-
-def gider_yonetimi_bileseni():
-    st.subheader("İşletme Giderleri Yönetimi")
-
-    with st.form("yeni_gider_formu", clear_on_submit=True):
-        st.markdown("**Yeni Gider Kaydı**")
-        c1, c2 = st.columns(2)
-        with c1:
-            g_tarih = st.date_input("Tarih", value=date.today(), format="DD.MM.YYYY")
-        with c2:
-            g_tur = st.selectbox("Gider Türü", options=GIDER_KATEGORILERI)
-
-        c3, c4 = st.columns(2)
-        with c3:
-            g_tutar = st.text_input("Tutar (Örn. 12.500,00)", placeholder="12.500,00")
-        with c4:
-            g_aciklama = st.text_input("Açıklama", placeholder="Açıklama girin")
-
-        kaydet_basildi = st.form_submit_button("Gider Kaydet", width="stretch")
-        if kaydet_basildi:
-            try:
-                gider_kaydet(g_tarih.strftime("%d.%m.%Y"), g_tur, g_aciklama, g_tutar)
-                st.success("Gider kaydı eklendi.")
-                st.rerun()
-            except Exception as exc:
-                st.error(str(exc))
-
-    try:
-        kayitlar = giderleri_getir()
-    except Exception as exc:
-        st.error(f"Giderler okunamadı:\n{exc}")
-        return
-
-    toplam_gider = sum((D(k["Tutar"]) for k in kayitlar), ZERO)
-    st.metric("Toplam Gider", f"{para_formatla(toplam_gider)} ₺")
-
-    if not kayitlar:
-        st.info("Kayıtlı gider bulunmuyor.")
-        return
-
-    liste_gorunum = [
-        {
-            "Kayıt No": str(int(k["GiderId"])),
-            "Tarih": tarih_tr(k["Tarih"]),
-            "Gider Türü": str(k["GiderTuru"] or ""),
-            "Açıklama": str(k["Aciklama"] or ""),
-            "Tutar (₺)": f"{para_formatla(k['Tutar'])} ₺",
-        }
-        for k in kayitlar
-    ]
-    _html_tablo_render(
-        liste_gorunum,
-        ("Kayıt No", "Tarih", "Gider Türü", "Açıklama", "Tutar (₺)"),
-        {"Tutar (₺)"},
-    )
-
-    secenekler = {
-        f"#{k['GiderId']} • {tarih_tr(k['Tarih'])} • {k['GiderTuru']} • {para_formatla(k['Tutar'])} ₺": k
-        for k in kayitlar
-    }
-    secilen_etiket = st.selectbox("Düzenle / Sil İçin Kayıt Seçin", options=list(secenekler.keys()))
-    secili = secenekler[secilen_etiket]
-    secili_id = int(secili["GiderId"])
-
-    with st.expander("Seçili Gideri Düzenle"):
-        mevcut_tarih = datetime.strptime(str(secili["Tarih"])[:10], "%Y-%m-%d").date()
-        mevcut_tur = str(secili["GiderTuru"] or "Diğer")
-        tur_idx = GIDER_KATEGORILERI.index(mevcut_tur) if mevcut_tur in GIDER_KATEGORILERI else len(GIDER_KATEGORILERI) - 1
-
-        with st.form("gider_duzenle_formu"):
-            d_tarih = st.date_input("Tarih", value=mevcut_tarih, format="DD.MM.YYYY", key="duzenle_tarih")
-            d_tur = st.selectbox("Gider Türü", options=GIDER_KATEGORILERI, index=tur_idx, key="duzenle_tur")
-            d_tutar = st.text_input("Tutar", value=para_formatla(secili["Tutar"]), key="duzenle_tutar")
-            d_aciklama = st.text_input("Açıklama", value=str(secili["Aciklama"] or ""), key="duzenle_aciklama")
-            guncelle_basildi = st.form_submit_button("Değişiklikleri Kaydet", width="stretch")
-            if guncelle_basildi:
-                try:
-                    gider_guncelle(secili_id, d_tarih.strftime("%d.%m.%Y"), d_tur, d_aciklama, d_tutar)
-                    st.success("Gider kaydı güncellendi.")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(str(exc))
-
-    if st.button("Seçili Gideri Sil", type="secondary", width="stretch"):
-        try:
-            gider_sil_kayit(secili_id)
-            st.success("Gider kaydı silindi.")
-            st.rerun()
-        except Exception as exc:
-            st.error(str(exc))
-
-
-def ay_sonu_raporu_bileseni():
-    st.subheader("Ay Sonu İşletme Kâr / Zarar Raporu")
-
-    today = date.today()
-    c1, c2 = st.columns(2)
-    with c1:
-        bas_tarih = st.date_input("Başlangıç Tarihi", value=today.replace(day=1), format="DD.MM.YYYY")
-    with c2:
-        bit_tarih = st.date_input("Bitiş Tarihi", value=today, format="DD.MM.YYYY")
-
-    col_btn1, col_btn2 = st.columns(2)
-    with col_btn1:
-        raporla_basildi = st.button("Raporla", width="stretch", type="primary")
-    with col_btn2:
-        gider_ac = st.checkbox("Gider Yönetimi Panelini Göster", value=False)
-
-    if raporla_basildi or "ayson_sonuc" not in st.session_state:
-        try:
-            st.session_state["ayson_sonuc"] = rapor_verisi_uret(
-                bas_tarih.strftime("%d.%m.%Y"),
-                bit_tarih.strftime("%d.%m.%Y"),
-            )
-            st.session_state["ayson_hata"] = None
-        except Exception as exc:
-            st.session_state["ayson_hata"] = str(exc)
-
-    if st.session_state.get("ayson_hata"):
-        st.error(st.session_state["ayson_hata"])
-        return
-
-    sonuc = st.session_state["ayson_sonuc"]
-
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Toplam Alış (KDV Hariç)", f"{para_formatla(sonuc['alis'])} ₺")
-    m2.metric("Toplam Satış (KDV Hariç)", f"{para_formatla(sonuc['satis'])} ₺")
-    m3.metric("Satılan Malın Maliyeti", f"{para_formatla(sonuc['maliyet'])} ₺")
-
-    m4, m5, m6 = st.columns(3)
-    m4.metric("Brüt Kâr", f"{para_formatla(sonuc['brut_kar'])} ₺")
-    m5.metric("Toplam İşletme Gideri", f"{para_formatla(sonuc['gider'])} ₺")
-
-    if sonuc["net_kar"] is None:
-        m6.metric("İşletme Net Kârı", "HESAPLANAMADI")
-        stok_listesi = ", ".join(sonuc["maliyet_eksik_stoklar"])
-        st.warning(
-            "UYARI: Bazı satışların maliyeti hesaplanamadı. "
-            f"Maliyeti eksik kalan miktar: {para_formatla(sonuc['maliyet_eksik_miktar'])} birim. "
-            f"Stok Kodu: {stok_listesi}. Açılış stok maliyetlerini ve geçmiş alışları kontrol edin."
-        )
-    else:
-        m6.metric("İşletme Net Kârı", f"{para_formatla(sonuc['net_kar'])} ₺")
-        st.info(
-            "Hesaplama: KDV hariç net satış − satılan malın maliyeti − "
-            "seçilen dönemde kaydedilmiş işletme giderleri. "
-            "Stok maliyeti hareketli ağırlıklı ortalama yöntemiyledir."
-        )
-
-    if sonuc["satirlar"]:
-        _html_tablo_render(
-            sonuc["satirlar"],
-            (
-                "İşlem Tarihi", "Fatura / Fiş No", "Cari Unvanı", "İşlem Türü",
-                "KDV Hariç Tutar", "KDV Tutarı", "KDV Dahil Tutar",
-            ),
-            {"KDV Hariç Tutar", "KDV Tutarı", "KDV Dahil Tutar"},
-        )
-        csv_bytes = csv_icerigi_olustur(sonuc)
-        st.download_button(
-            label="CSV / Excel Tablosu İndir",
-            data=csv_bytes,
-            file_name=f"Ay_Sonu_Raporu_{today:%Y%m%d}.csv",
-            mime="text/csv",
-            width="stretch",
-        )
-    else:
-        st.info("Seçilen tarih aralığında fatura kaydı bulunmuyor.")
-
-    if gider_ac:
-        st.divider()
-        gider_yonetimi_bileseni()
-
-
-def main():
-    st.set_page_config(
-        page_title="Ay Sonu Kâr / Zarar Raporu",
-        page_icon="📊",
-        layout="wide",
-        initial_sidebar_state="collapsed",
-    )
-    st.markdown(
-        """
-        <style>
-        .block-container {
-            padding-top: 1rem;
-            padding-bottom: 2rem;
-            padding-left: 0.9rem;
-            padding-right: 0.9rem;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-    ay_sonu_raporu_bileseni()
-
-
-if __name__ == "__main__":
-    main()
