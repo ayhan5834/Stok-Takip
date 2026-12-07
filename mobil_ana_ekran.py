@@ -234,28 +234,30 @@ def dosyadan_sinif_yukle(dosya_adlari: list[str], sinif_adi: str, etiket: str):
             continue
         try:
             modul_kimligi = f"dinamik_web_{dosya_yolu.stem}"
-            spec = importlib.util.spec_from_file_location(modul_kimligi, str(dosya_yolu))
+            spec = importlib.util.spec_from_file_location(
+                modul_kimligi, str(dosya_yolu)
+            )
             if spec is None or spec.loader is None:
                 hatalar.append(f"{ad}: spec oluşturulamadı")
                 continue
+
             modul = importlib.util.module_from_spec(spec)
+            sys.modules[modul_kimligi] = modul  # Dataclass vb. yapılar için şart
             spec.loader.exec_module(modul)
+
             sinif = getattr(modul, sinif_adi, None)
-            if sinif is not None:
+            if isinstance(sinif, type):  # Sadece sınıf olduğundan emin olur
                 return sinif
             hatalar.append(f"{ad}: '{sinif_adi}' sınıfı bulunamadı")
         except Exception:
-            hatalar.append(f"{ad}:
-{traceback.format_exc()}")
+            hatalar.append(f"{ad}:\n{traceback.format_exc()}")
 
-    yedek = modul_yukle("finasn", sinif_adi, etiket)
+    yedek = modul_yukle("finans", sinif_adi, etiket)  # "finasn" düzeltildi
     if yedek is not None:
         return yedek
 
     if hatalar:
-        MODUL_HATALARI[etiket] = "
-
-".join(hatalar)
+        MODUL_HATALARI[etiket] = "\n\n".join(hatalar)
     return None
 
 
