@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import quote
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 BASE_DIR = Path(__file__).resolve().parent
 os.chdir(str(BASE_DIR))
@@ -380,6 +381,38 @@ def _modulleri_yeniden_yukle():
     MODUL_HATALARI.clear()
 
 
+def _alt_logoyu_gizle_js():
+    components.html(
+        """
+        <script>
+        (function() {
+            function gizle() {
+                try {
+                    const doc = window.parent && window.parent.document ? window.parent.document : document;
+                    doc.querySelectorAll('footer, [data-testid="stFooter"], [class*="viewerBadge"], [class*="stDeployButton"]').forEach(el => {
+                        el.style.setProperty('display', 'none', 'important');
+                        el.style.setProperty('visibility', 'hidden', 'important');
+                        el.style.setProperty('height', '0', 'important');
+                    });
+                    doc.querySelectorAll('a[href*="streamlit.io"], a[href*="streamlit.app"]').forEach(a => {
+                        if (!a.closest('.gib-menu-item') && !a.closest('.gib-bottom-nav')) {
+                            const host = a.closest('footer') || a.parentElement || a;
+                            host.style.setProperty('display', 'none', 'important');
+                        }
+                    });
+                } catch (e) {}
+            }
+            gizle();
+            setTimeout(gizle, 300);
+            setTimeout(gizle, 1000);
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
 def mobil_stil_uygula():
     st.markdown(
         """
@@ -388,11 +421,13 @@ def mobil_stil_uygula():
         footer,
         footer[data-testid="stFooter"],
         div[data-testid="stFooter"],
-        [class*="viewerBadge"] {
+        [class*="viewerBadge"],
+        [data-testid="stDeployButton"] {
             display: none !important;
             visibility: hidden !important;
             height: 0 !important;
             min-height: 0 !important;
+            max-height: 0 !important;
             overflow: hidden !important;
             pointer-events: none !important;
         }
@@ -667,6 +702,7 @@ def mobil_stil_uygula():
         """,
         unsafe_allow_html=True,
     )
+    _alt_logoyu_gizle_js()
 
 
 def _web_bileseni_cagir(modul_adi: str, fn_adi: str, cache_bust: int) -> bool:
