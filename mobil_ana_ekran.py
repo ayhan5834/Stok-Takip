@@ -384,7 +384,18 @@ def mobil_stil_uygula():
     st.markdown(
         """
         <style>
-        #MainMenu, footer {visibility: hidden;}
+        #MainMenu,
+        footer,
+        footer[data-testid="stFooter"],
+        div[data-testid="stFooter"],
+        [class*="viewerBadge"] {
+            display: none !important;
+            visibility: hidden !important;
+            height: 0 !important;
+            min-height: 0 !important;
+            overflow: hidden !important;
+            pointer-events: none !important;
+        }
         header[data-testid="stHeader"] {background: transparent;}
         .stApp {
             background-color: #F2F5F8;
