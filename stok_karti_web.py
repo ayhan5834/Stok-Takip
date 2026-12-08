@@ -280,10 +280,15 @@ div.stButton > button[kind="primary"]:hover {
     border-radius: 99px;
 }
 
-/* iPhone 13 ve dar ekranlar için */
+/* iPhone 13: yatay yerleşim ve taşma kontrolü */
 @media screen and (max-width: 600px) {
-    .stApp {
+    .stApp,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"],
+    section.main {
         width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
         overflow-x: hidden !important;
     }
 
@@ -291,86 +296,98 @@ div.stButton > button[kind="primary"]:hover {
         width: 100% !important;
         max-width: 100% !important;
         min-width: 0 !important;
-        padding-left: 10px !important;
-        padding-right: 10px !important;
-        padding-top: 12px !important;
-        padding-bottom: 24px !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
+        padding-top: 10px !important;
     }
 
-    [data-testid="stHeader"] {
-        height: 2.5rem !important;
+    /* ÖNEMLİ: Sütunları artık %100'e zorlamıyoruz.
+       İki sütunlu alanlar telefonda yan yana kalır. */
+    [data-testid="stHorizontalBlock"] {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        gap: 7px !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        align-items: flex-start !important;
     }
 
-    [data-testid="stVerticalBlock"],
-    [data-testid="stElementContainer"],
-    [data-testid="stMarkdown"],
-    [data-testid="stMarkdownContainer"] {
+    [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+        flex: 1 1 0% !important;
+        width: 0 !important;
         min-width: 0 !important;
         max-width: 100% !important;
     }
 
-    /* İki sütunlu alanları telefonda alt alta getir */
-    [data-testid="stHorizontalBlock"] {
-        flex-wrap: wrap !important;
-        gap: 8px !important;
+    /* İçeriklerin kendi genişlikleri sütunu büyütmesin */
+    [data-testid="stVerticalBlock"],
+    [data-testid="stElementContainer"],
+    [data-testid="stMarkdown"],
+    [data-testid="stMarkdownContainer"],
+    [data-testid="column"] > div {
+        min-width: 0 !important;
+        max-width: 100% !important;
     }
 
-    [data-testid="stHorizontalBlock"] > [data-testid="column"] {
-        flex: 1 1 100% !important;
+    input,
+    textarea,
+    [data-baseweb="select"],
+    [data-testid="stSelectbox"],
+    [data-testid="stTextInput"] {
         width: 100% !important;
-        min-width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
     }
 
-    /* Üstteki özet kutuları üçlü ve dar kalacak şekilde küçült */
+    /* Üç fiyat alanı aynı satırda, dar ve dengeli */
+    [data-testid="stHorizontalBlock"]:has([data-testid="stTextInput"]) {
+        min-width: 0 !important;
+    }
+
+    .stk-banner {
+        padding: 11px !important;
+        border-radius: 12px !important;
+        margin-bottom: 9px !important;
+    }
+
     .stk-stat-grid {
+        display: grid !important;
         grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
         gap: 5px !important;
     }
 
     .stk-stat-box {
-        padding: 8px 3px !important;
         min-width: 0 !important;
+        padding: 7px 2px !important;
     }
 
     .stk-stat-label {
         font-size: 9px !important;
-        line-height: 1.2 !important;
+        line-height: 1.15 !important;
         overflow-wrap: anywhere !important;
     }
 
     .stk-stat-val {
-        font-size: 13px !important;
-        line-height: 1.25 !important;
+        font-size: 12px !important;
+        line-height: 1.2 !important;
         overflow-wrap: anywhere !important;
     }
 
-    .stk-banner {
-        padding: 12px !important;
-        border-radius: 12px !important;
-    }
-
     .stk-header-bar {
-        padding: 10px !important;
-        gap: 6px !important;
+        padding: 9px !important;
+        margin-bottom: 9px !important;
+        gap: 5px !important;
         flex-wrap: wrap !important;
-        font-size: 13px !important;
+        font-size: 12px !important;
     }
 
-    /* Form alanları ve butonlar ekran dışına taşmasın */
-    input, textarea, [data-baseweb="select"] {
-        max-width: 100% !important;
-    }
-
-    div[data-testid="stForm"] {
-        min-width: 0 !important;
-    }
-
-    /* Kaydet / Güncelle / Sil / Temizle: 2 sütunlu buton düzeni */
+    /* Dört işlem butonu: iki sütun, iki satır */
     [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) {
         display: grid !important;
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        gap: 7px !important;
-        width: 100% !important;
+        gap: 6px !important;
         overflow: visible !important;
     }
 
@@ -380,48 +397,50 @@ div.stButton > button[kind="primary"]:hover {
         flex: initial !important;
     }
 
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton,
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button {
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) button {
         width: 100% !important;
         min-width: 0 !important;
-        min-height: 40px !important;
-        padding: 7px 4px !important;
-        font-size: 12px !important;
+        min-height: 38px !important;
+        padding: 6px 2px !important;
+        font-size: 11px !important;
         white-space: normal !important;
     }
 
     .mobil-kart {
-        padding: 10px !important;
+        padding: 9px !important;
+        margin-bottom: 8px !important;
         overflow-wrap: anywhere !important;
     }
 
     .mobil-kart > div:first-child {
-        gap: 6px !important;
         flex-wrap: wrap !important;
+        gap: 5px !important;
     }
 
     .mobil-kart > div:nth-child(3) {
-        gap: 6px 10px !important;
+        gap: 5px 8px !important;
     }
 
     .ozet-tablo-wrap {
+        width: 100% !important;
         max-width: 100% !important;
         overflow-x: auto !important;
         -webkit-overflow-scrolling: touch !important;
     }
 
     .ozet-tablo {
-        min-width: 560px !important;
-        font-size: 11px !important;
+        min-width: 540px !important;
+        font-size: 10px !important;
     }
 
     .ozet-tablo th,
     .ozet-tablo td {
-        padding: 8px 9px !important;
+        padding: 7px 8px !important;
     }
 
-    /* Streamlit bileşenlerinin yatay taşmasını engelle */
-    iframe, img, svg {
+    iframe,
+    img,
+    svg {
         max-width: 100% !important;
     }
 }
