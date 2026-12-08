@@ -306,20 +306,65 @@ div.stButton > button[kind="primary"]:hover{
         padding-top:10px !important;
     }
 
-    div[data-testid="stHorizontalBlock"]{
-        display:flex !important;
-        flex-direction:row !important;
-        flex-wrap:nowrap !important;
-        gap:4px !important;
-        width:100% !important;
-        align-items:stretch !important;
+    /* Mobil düzeltme */
+@media screen and (max-width:430px){
+
+    html,
+    body,
+    .stApp{
+        overflow-x:hidden !important;
     }
 
-    div[data-testid="stHorizontalBlock"] > div[data-testid="column"]{
-        flex:1 1 0 !important;
-        min-width:0 !important;
-        width:auto !important;
+    .main .block-container{
+        padding-left:6px !important;
+        padding-right:6px !important;
+        max-width:100% !important;
     }
+
+    [data-testid="stHorizontalBlock"]{
+        width:100% !important;
+    }
+
+    [data-testid="column"]{
+        min-width:0 !important;
+    }
+
+    [data-testid="stTextInput"] input,
+    [data-testid="stSelectbox"],
+    [data-baseweb="select"]{
+        width:100% !important;
+        min-width:0 !important;
+    }
+
+    div.stButton > button{
+        width:100% !important;
+        font-size:11px !important;
+        padding:8px 4px !important;
+    }
+
+    .stk-banner{
+        padding:10px !important;
+    }
+
+    .stk-stat-label{
+        font-size:8px !important;
+    }
+
+    .stk-stat-val{
+        font-size:11px !important;
+    }
+
+    .ozet-tablo{
+        min-width:390px !important;
+        font-size:10px !important;
+    }
+
+    .ozet-tablo th,
+    .ozet-tablo td{
+        padding:5px !important;
+    }
+
+}
 
     div[data-testid="stTextInput"],
     div[data-testid="stSelectbox"],
