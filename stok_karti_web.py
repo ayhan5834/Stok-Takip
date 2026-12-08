@@ -279,6 +279,153 @@ div.stButton > button[kind="primary"]:hover {
     padding: 3px 10px;
     border-radius: 99px;
 }
+
+/* iPhone 13 ve dar ekranlar için */
+@media screen and (max-width: 600px) {
+    .stApp {
+        width: 100% !important;
+        overflow-x: hidden !important;
+    }
+
+    [data-testid="stAppViewContainer"] .main .block-container {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        padding-left: 10px !important;
+        padding-right: 10px !important;
+        padding-top: 12px !important;
+        padding-bottom: 24px !important;
+    }
+
+    [data-testid="stHeader"] {
+        height: 2.5rem !important;
+    }
+
+    [data-testid="stVerticalBlock"],
+    [data-testid="stElementContainer"],
+    [data-testid="stMarkdown"],
+    [data-testid="stMarkdownContainer"] {
+        min-width: 0 !important;
+        max-width: 100% !important;
+    }
+
+    /* İki sütunlu alanları telefonda alt alta getir */
+    [data-testid="stHorizontalBlock"] {
+        flex-wrap: wrap !important;
+        gap: 8px !important;
+    }
+
+    [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+        min-width: 100% !important;
+    }
+
+    /* Üstteki özet kutuları üçlü ve dar kalacak şekilde küçült */
+    .stk-stat-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 5px !important;
+    }
+
+    .stk-stat-box {
+        padding: 8px 3px !important;
+        min-width: 0 !important;
+    }
+
+    .stk-stat-label {
+        font-size: 9px !important;
+        line-height: 1.2 !important;
+        overflow-wrap: anywhere !important;
+    }
+
+    .stk-stat-val {
+        font-size: 13px !important;
+        line-height: 1.25 !important;
+        overflow-wrap: anywhere !important;
+    }
+
+    .stk-banner {
+        padding: 12px !important;
+        border-radius: 12px !important;
+    }
+
+    .stk-header-bar {
+        padding: 10px !important;
+        gap: 6px !important;
+        flex-wrap: wrap !important;
+        font-size: 13px !important;
+    }
+
+    /* Form alanları ve butonlar ekran dışına taşmasın */
+    input, textarea, [data-baseweb="select"] {
+        max-width: 100% !important;
+    }
+
+    div[data-testid="stForm"] {
+        min-width: 0 !important;
+    }
+
+    /* Kaydet / Güncelle / Sil / Temizle: 2 sütunlu buton düzeni */
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 7px !important;
+        width: 100% !important;
+        overflow: visible !important;
+    }
+
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) > [data-testid="column"] {
+        width: 100% !important;
+        min-width: 0 !important;
+        flex: initial !important;
+    }
+
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton,
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button {
+        width: 100% !important;
+        min-width: 0 !important;
+        min-height: 40px !important;
+        padding: 7px 4px !important;
+        font-size: 12px !important;
+        white-space: normal !important;
+    }
+
+    .mobil-kart {
+        padding: 10px !important;
+        overflow-wrap: anywhere !important;
+    }
+
+    .mobil-kart > div:first-child {
+        gap: 6px !important;
+        flex-wrap: wrap !important;
+    }
+
+    .mobil-kart > div:nth-child(3) {
+        gap: 6px 10px !important;
+    }
+
+    .ozet-tablo-wrap {
+        max-width: 100% !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+    }
+
+    .ozet-tablo {
+        min-width: 560px !important;
+        font-size: 11px !important;
+    }
+
+    .ozet-tablo th,
+    .ozet-tablo td {
+        padding: 8px 9px !important;
+    }
+
+    /* Streamlit bileşenlerinin yatay taşmasını engelle */
+    iframe, img, svg {
+        max-width: 100% !important;
+    }
+}
+
 </style>""",
         unsafe_allow_html=True,
     )
