@@ -288,15 +288,8 @@ div.stButton > button[kind="primary"]:hover{
     border-radius:99px;
 }
 
-/* iPhone 13 - 390px */
-@media screen and (max-width:430px){
 
-    div.stButton > button{
-        font-size:11px !important;
-        padding:8px 4px !important;
-    }
-
-}
+/* iPhone 13 */
 
 @media screen and (max-width:430px){
 
@@ -307,46 +300,40 @@ div.stButton > button[kind="primary"]:hover{
     }
 
     .main .block-container{
-        width:100% !important;
         max-width:100% !important;
         padding-left:6px !important;
         padding-right:6px !important;
         padding-top:10px !important;
     }
 
+    /* Kolonları yan yana tut */
+    [data-testid="stHorizontalBlock"]{
+        display:flex !important;
+        flex-direction:row !important;
+        flex-wrap:nowrap !important;
+        gap:6px !important;
+    }
 
-    div[data-testid="stTextInput"],
-    div[data-testid="stSelectbox"],
-    div[data-baseweb="select"],
-    div[data-baseweb="input"],
-    input{
+    [data-testid="stHorizontalBlock"] > div{
+        flex:1 1 0 !important;
         min-width:0 !important;
-        max-width:100% !important;
+    }
+
+    div[data-testid="stTextInput"] input,
+    div[data-baseweb="select"] > div{
+        font-size:12px !important;
+    }
+
+    div.stButton > button{
         width:100% !important;
-    }
-
-    div[data-testid="stTextInput"] input{
-        font-size:12px !important;
-        padding-left:6px !important;
-        padding-right:6px !important;
-    }
-
-    div[data-testid="stSelectbox"] div[data-baseweb="select"] > div{
-        font-size:12px !important;
+        min-width:0 !important;
+        font-size:10px !important;
+        padding:6px 2px !important;
+        white-space:nowrap !important;
     }
 
     .stk-banner{
         padding:10px !important;
-        border-radius:10px !important;
-        margin-bottom:8px !important;
-    }
-
-    .stk-stat-grid{
-        gap:4px !important;
-    }
-
-    .stk-stat-box{
-        padding:6px 2px !important;
     }
 
     .stk-stat-label{
@@ -359,31 +346,11 @@ div.stButton > button[kind="primary"]:hover{
 
     .stk-header-bar{
         padding:8px !important;
-        gap:4px !important;
         font-size:11px !important;
-    }
-
-    div.stButton,
-    div.stButton > button{
-        width:100% !important;
-    }
-
-    div.stButton > button{
-        min-width:0 !important;
-        font-size:9px !important;
-        padding:6px 2px !important;
-        line-height:1.1 !important;
-        white-space:nowrap !important;
     }
 
     .mobil-kart{
         padding:8px !important;
-        margin-bottom:6px !important;
-    }
-
-    .mobil-kart span,
-    .mobil-kart div{
-        font-size:11px !important;
     }
 
     .kat-rozet{
@@ -393,7 +360,6 @@ div.stButton > button[kind="primary"]:hover{
 
     .ozet-tablo{
         min-width:390px !important;
-        width:100% !important;
         font-size:10px !important;
     }
 
@@ -401,6 +367,7 @@ div.stButton > button[kind="primary"]:hover{
     .ozet-tablo td{
         padding:5px 6px !important;
     }
+
 }
 
 </style>
