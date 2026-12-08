@@ -390,11 +390,11 @@ div.stButton > button[kind="primary"]:hover{
     k_kritik = f"stk_kritik_input_{rev}"
 
     if k_alis not in st.session_state:
-        st.session_state[k_alis] = "0,00"
+        st.session_state[k_alis] = ""
     if k_satis not in st.session_state:
-        st.session_state[k_satis] = "0,00"
+        st.session_state[k_satis] = ""
     if k_kritik not in st.session_state:
-        st.session_state[k_kritik] = "5,00"
+        st.session_state[k_kritik] = ""
 
     def formu_hazirla(row_dict=None):
         st.session_state["form_rev"] += 1
@@ -405,9 +405,10 @@ div.stButton > button[kind="primary"]:hover{
             st.session_state[f"stk_kodu_input_{yeni_rev}"] = ""
             st.session_state[f"stk_birim_input_{yeni_rev}"] = "Adet"
             st.session_state[f"stk_kat_input_{yeni_rev}"] = ""
-            st.session_state[f"stk_alis_input_{yeni_rev}"] = "0,00"
-            st.session_state[f"stk_satis_input_{yeni_rev}"] = "0,00"
-            st.session_state[f"stk_kritik_input_{yeni_rev}"] = "5,00"
+
+            st.session_state[f"stk_alis_input_{yeni_rev}"] = ""
+            st.session_state[f"stk_satis_input_{yeni_rev}"] = ""
+            st.session_state[f"stk_kritik_input_{yeni_rev}"] = ""
         else:
             st.session_state["secili_id"] = int(row_dict["id"])
             st.session_state[f"stk_adi_input_{yeni_rev}"] = str(row_dict.get("stok_adi") or "")
