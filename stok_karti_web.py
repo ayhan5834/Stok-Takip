@@ -190,21 +190,25 @@ def stok_karti_bileseni():
     box-shadow: 0 1px 3px rgba(0,0,0,0.04);
 }
 
-.form-buton-satiri [data-testid="stHorizontalBlock"] {
+/* Form buton satiri: mobil/dar ekranda da tek satir ve esit genislik */
+[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) {
     display: flex !important;
     flex-direction: row !important;
     flex-wrap: nowrap !important;
     gap: 6px !important;
     align-items: center !important;
+    justify-content: flex-start !important;
+    width: 100% !important;
+    overflow-x: auto !important;
 }
-.form-buton-satiri [data-testid="column"] {
+[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) > [data-testid="column"] {
     flex: 0 0 auto !important;
     width: auto !important;
     min-width: 0 !important;
 }
-.form-buton-satiri div.stButton,
-.form-buton-satiri div.stButton > button,
-.form-buton-satiri div.stButton > button:disabled {
+[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton,
+[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button,
+[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button:disabled {
     width: fit-content !important;
     min-width: 64px !important;
     padding: 4px 12px !important;
@@ -386,7 +390,6 @@ f"""<div class="stk-banner">
 
         guncelle_pasif = st.session_state["secili_id"] is None
 
-        st.markdown('<div class="form-buton-satiri">', unsafe_allow_html=True)
         b1, b2, b3, b4 = st.columns(4, gap="small")
         with b1:
             if st.button("💾 Kaydet", type="primary"):
@@ -461,7 +464,6 @@ f"""<div class="stk-banner">
 
         with b4:
             st.button("🧹 Temizle", on_click=formu_hazirla, args=(None,))
-        st.markdown('</div>', unsafe_allow_html=True)
 
     if "_bildirim" in st.session_state and st.session_state["_bildirim"]:
         tur_msg, icerik_msg = st.session_state["_bildirim"]
