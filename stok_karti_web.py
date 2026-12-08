@@ -289,6 +289,14 @@ div.stButton > button[kind="primary"]:hover{
 }
 
 /* iPhone 13 - 390px */
+@media screen and (max-width:430px){
+
+    div.stButton > button{
+        font-size:11px !important;
+        padding:8px 4px !important;
+    }
+
+}
 
 @media screen and (max-width:430px){
 
@@ -306,65 +314,6 @@ div.stButton > button[kind="primary"]:hover{
         padding-top:10px !important;
     }
 
-    /* Mobil düzeltme */
-@media screen and (max-width:430px){
-
-    html,
-    body,
-    .stApp{
-        overflow-x:hidden !important;
-    }
-
-    .main .block-container{
-        padding-left:6px !important;
-        padding-right:6px !important;
-        max-width:100% !important;
-    }
-
-    [data-testid="stHorizontalBlock"]{
-        width:100% !important;
-    }
-
-    [data-testid="column"]{
-        min-width:0 !important;
-    }
-
-    [data-testid="stTextInput"] input,
-    [data-testid="stSelectbox"],
-    [data-baseweb="select"]{
-        width:100% !important;
-        min-width:0 !important;
-    }
-
-    div.stButton > button{
-        width:100% !important;
-        font-size:11px !important;
-        padding:8px 4px !important;
-    }
-
-    .stk-banner{
-        padding:10px !important;
-    }
-
-    .stk-stat-label{
-        font-size:8px !important;
-    }
-
-    .stk-stat-val{
-        font-size:11px !important;
-    }
-
-    .ozet-tablo{
-        min-width:390px !important;
-        font-size:10px !important;
-    }
-
-    .ozet-tablo th,
-    .ozet-tablo td{
-        padding:5px !important;
-    }
-
-}
 
     div[data-testid="stTextInput"],
     div[data-testid="stSelectbox"],
@@ -544,6 +493,16 @@ f"""<div class="stk-banner">
         unsafe_allow_html=True,
     )
 
+    if "_bildirim" in st.session_state and st.session_state["_bildirim"]:
+        tur_msg, icerik_msg = st.session_state["_bildirim"]
+        st.session_state["_bildirim"] = None
+        if tur_msg == "success":
+            st.success(icerik_msg)
+        elif tur_msg == "warning":
+            st.warning(icerik_msg)
+        elif tur_msg == "error":
+            st.error(icerik_msg)
+
     with st.container(border=True):
         c_sol, c_sag = st.columns(2)
         with c_sol:
@@ -566,42 +525,74 @@ f"""<div class="stk-banner">
 
         satir1_col1, satir1_col2 = st.columns(2)
         satir2_col1, satir2_col2 = st.columns(2)
-        # 1. SATIR
 
+        # 1. SATIR
         with satir1_col1:
             if st.button("💾 Kaydet", type="primary", use_container_width=True):
-                if not stok_adi.strip():
+                ad_temiz = (stok_adi or "").strip()
+                kod_girilen = (stok_kodu or "").strip()
+                kat_kayit = (kategori or "").strip() or "Genel"
+                if not ad_temiz:
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
                     conn = get_connection()
-                    kod_kayit = stok_kodu.strip() if stok_kodu.strip() else otomatik_kod_uret(df_all)
-                    kat_kayit = kategori.strip() if kategori.strip() else "Genel"
                     try:
-                        conn.execute("""
-                            INSERT INTO stok_kartlari
-                            (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            kod_kayit,
-                            stok_adi.strip(),
-                            birim,
-                            kat_kayit,
-                            metni_sayiya_cevir(alis_str),
-                            metni_sayiya_cevir(satis_str),
-                            0.0,
-                            metni_sayiya_cevir(kritik_str)
-                        ))
+                        if kod_girilen:
+                            kod_kayit = kod_girilen
+                            conn.execute("""
+                                INSERT INTO stok_kartlari
+                                (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """, (
+                                kod_kayit,
+                                ad_temiz,
+                                birim,
+                                kat_kayit,
+                                metni_sayiya_cevir(alis_str),
+                                metni_sayiya_cevir(satis_str),
+                                0.0,
+                                metni_sayiya_cevir(kritik_str)
+                            ))
+                        else:
+                            kod_kayit = otomatik_kod_uret(df_all)
+                            eklendi = False
+                            for _ in range(20):
+                                try:
+                                    conn.execute("""
+                                        INSERT INTO stok_kartlari
+                                        (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
+                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                    """, (
+                                        kod_kayit,
+                                        ad_temiz,
+                                        birim,
+                                        kat_kayit,
+                                        metni_sayiya_cevir(alis_str),
+                                        metni_sayiya_cevir(satis_str),
+                                        0.0,
+                                        metni_sayiya_cevir(kritik_str)
+                                    ))
+                                    eklendi = True
+                                    break
+                                except sqlite3.IntegrityError:
+                                    m = re.search(r"(\d+)$", kod_kayit)
+                                    yeni_s = (int(m.group(1)) + 1) if m else 1
+                                    kod_kayit = f"STK-{yeni_s:04d}"
+                            if not eklendi:
+                                raise sqlite3.IntegrityError("Otomatik kod çakışması")
+
                         conn.commit()
                         st.session_state["_bildirim"] = (
                             "success",
-                            f"'{stok_adi}' ({kod_kayit}) kaydedildi!"
+                            f"'{ad_temiz}' ({kod_kayit}) kaydedildi!"
                         )
                         formu_hazirla(None)
                         st.rerun()
 
                     except sqlite3.IntegrityError:
                         st.error("Bu stok kodu zaten kayıtlı!")
-
+                    except Exception as exc:
+                        st.error(f"Kayıt eklenirken hata oluştu: {exc}")
                     finally:
                         conn.close()
 
@@ -611,12 +602,15 @@ f"""<div class="stk-banner">
                 disabled=guncelle_pasif,
                 use_container_width=True
             ):
-                if not stok_adi.strip():
+                ad_temiz = (stok_adi or "").strip()
+                kod_temiz = (stok_kodu or "").strip()
+                if not ad_temiz:
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
                     conn = get_connection()
-
                     try:
+                        if not kod_temiz:
+                            kod_temiz = otomatik_kod_uret(df_all)
                         conn.execute("""
                             UPDATE stok_kartlari
                             SET stok_kodu=?,
@@ -628,10 +622,10 @@ f"""<div class="stk-banner">
                                 kritik_stok=?
                             WHERE id=?
                         """, (
-                            stok_kodu.strip(),
-                            stok_adi.strip(),
+                            kod_temiz,
+                            ad_temiz,
                             birim,
-                            kategori.strip() if kategori.strip() else "Genel",
+                            (kategori or "").strip() or "Genel",
                             metni_sayiya_cevir(alis_str),
                             metni_sayiya_cevir(satis_str),
                             metni_sayiya_cevir(kritik_str),
@@ -651,13 +645,12 @@ f"""<div class="stk-banner">
                         st.error(
                             "Bu stok kodu başka bir kayıt tarafından kullanılıyor!"
                         )
-
+                    except Exception as exc:
+                        st.error(f"Güncelleme sırasında hata oluştu: {exc}")
                     finally:
                         conn.close()
 
-
         # 2. SATIR
-
         with satir2_col1:
             if st.button(
                 "🗑️ Sil",
@@ -665,22 +658,20 @@ f"""<div class="stk-banner">
                 use_container_width=True
             ):
                 conn = get_connection()
-
-                conn.execute(
-                    "DELETE FROM stok_kartlari WHERE id=?",
-                    (st.session_state["secili_id"],)
-                )
-
-                conn.commit()
-                conn.close()
-
-                st.session_state["_bildirim"] = (
-                    "warning",
-                    "Kayıt silindi."
-                )
-
-                formu_hazirla(None)
-                st.rerun()
+                try:
+                    conn.execute(
+                        "DELETE FROM stok_kartlari WHERE id=?",
+                        (st.session_state["secili_id"],)
+                    )
+                    conn.commit()
+                    st.session_state["_bildirim"] = (
+                        "warning",
+                        "Kayıt silindi."
+                    )
+                    formu_hazirla(None)
+                    st.rerun()
+                finally:
+                    conn.close()
 
         with satir2_col2:
             st.button(
@@ -689,7 +680,6 @@ f"""<div class="stk-banner">
                 args=(None,),
                 use_container_width=True
             )
-            
 
     st.markdown(
 """<div class="stk-header-bar" style="margin-top:12px;">
