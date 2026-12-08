@@ -149,254 +149,268 @@ def canli_para_formati_aktif_et():
 
 
 def stok_karti_bileseni():
-    st.markdown(
-"""<style>
-*, *::before, *::after {
-    box-sizing: border-box !important;
+    st.markdown("""
+<style>
+
+*{
+    box-sizing:border-box !important;
 }
 
-.stApp {
-    background-color: #f4f6f8;
+.stApp{
+    background-color:#f4f6f8;
+    overflow-x:hidden !important;
 }
 
-.stk-banner {
-    background: linear-gradient(135deg, #164e63 0%, #0f766e 100%);
-    color: white;
-    padding: 18px;
-    border-radius: 16px;
-    margin-bottom: 14px;
-    box-shadow: 0 4px 12px rgba(15, 118, 110, 0.16);
-}
-.stk-stat-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: 12px;
-}
-.stk-stat-box {
-    background: rgba(255, 255, 255, 0.12);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 10px;
-    padding: 10px 6px;
-    text-align: center;
-    min-width: 0;
-}
-.stk-stat-label { font-size: 11px; color: #ccfbf1; }
-.stk-stat-val { font-size: 16px; font-weight: 700; margin-top: 2px; }
-
-.stk-header-bar {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 12px 14px;
-    margin-bottom: 12px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+.stk-banner{
+    background:linear-gradient(135deg,#164e63 0%,#0f766e 100%);
+    color:white;
+    padding:18px;
+    border-radius:16px;
+    margin-bottom:14px;
+    box-shadow:0 4px 12px rgba(15,118,110,0.16);
 }
 
-div.stButton > button[kind="primary"] {
-    background-color: #164e63;
-    border-color: #164e63;
-    color: #ffffff;
-    font-weight: 700;
-}
-div.stButton > button[kind="primary"]:hover {
-    background-color: #0f766e;
-    border-color: #0f766e;
+.stk-stat-grid{
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:8px;
+    margin-top:12px;
 }
 
-.ozet-tablo-wrap {
-    width: 100%;
-    overflow-x: auto;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
-    background: white;
-    margin-top: 8px;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.05);
-}
-.ozet-tablo {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-}
-.ozet-tablo thead tr {
-    background-color: #164e63;
-    color: #ffffff;
-    text-align: left;
-}
-.ozet-tablo th, .ozet-tablo td {
-    padding: 10px 12px;
-    border-bottom: 1px solid #f1f5f9;
-    white-space: nowrap;
-    color: #1e293b;
-}
-.ozet-tablo th {
-    color: #ffffff;
-}
-.ozet-tablo tbody tr:nth-child(even) {
-    background-color: #f8fafc;
-}
-.ozet-tablo tbody tr:hover {
-    background-color: #f0fdfa;
-}
-.num-col { text-align: right !important; font-variant-numeric: tabular-nums; }
-
-.mobil-kart {
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-left: 5px solid #0f766e;
-    border-radius: 12px;
-    padding: 12px 14px;
-    margin-bottom: 10px;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.04);
-}
-.kat-rozet {
-    background: #e0f2fe;
-    color: #0369a1;
-    font-size: 11px;
-    font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 99px;
+.stk-stat-box{
+    background:rgba(255,255,255,.12);
+    border:1px solid rgba(255,255,255,.18);
+    border-radius:10px;
+    padding:10px 6px;
+    text-align:center;
+    min-width:0;
 }
 
-/* Mobil ve dar ekranlar (iPhone 13: 390px) */
-@media screen and (max-width: 640px) {
-    [data-testid="stAppViewContainer"],
-    [data-testid="stMain"],
-    section.main {
-        width: 100% !important;
-        max-width: 100vw !important;
-        overflow-x: hidden !important;
+.stk-stat-label{
+    font-size:11px;
+    color:#ccfbf1;
+}
+
+.stk-stat-val{
+    font-size:16px;
+    font-weight:700;
+    margin-top:2px;
+}
+
+.stk-header-bar{
+    background:#ffffff;
+    border:1px solid #e2e8f0;
+    border-radius:12px;
+    padding:12px 14px;
+    margin-bottom:12px;
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    box-shadow:0 1px 3px rgba(0,0,0,.04);
+}
+
+div.stButton > button[kind="primary"]{
+    background-color:#164e63;
+    border-color:#164e63;
+    color:#ffffff;
+    font-weight:700;
+}
+
+div.stButton > button[kind="primary"]:hover{
+    background-color:#0f766e;
+    border-color:#0f766e;
+}
+
+.ozet-tablo-wrap{
+    width:100%;
+    overflow-x:auto;
+    border-radius:12px;
+    border:1px solid #e2e8f0;
+    background:white;
+    margin-top:8px;
+    box-shadow:0 2px 8px rgba(0,0,0,.05);
+    -webkit-overflow-scrolling:touch;
+}
+
+.ozet-tablo{
+    width:100%;
+    border-collapse:collapse;
+    font-size:13px;
+}
+
+.ozet-tablo thead tr{
+    background-color:#164e63;
+    color:#ffffff;
+    text-align:left;
+}
+
+.ozet-tablo th,
+.ozet-tablo td{
+    padding:10px 12px;
+    border-bottom:1px solid #f1f5f9;
+    white-space:nowrap;
+    color:#1e293b;
+}
+
+.ozet-tablo th{
+    color:#ffffff;
+}
+
+.ozet-tablo tbody tr:nth-child(even){
+    background-color:#f8fafc;
+}
+
+.ozet-tablo tbody tr:hover{
+    background-color:#f0fdfa;
+}
+
+.num-col{
+    text-align:right !important;
+    font-variant-numeric:tabular-nums;
+}
+
+.mobil-kart{
+    background:white;
+    border:1px solid #e2e8f0;
+    border-left:5px solid #0f766e;
+    border-radius:12px;
+    padding:12px 14px;
+    margin-bottom:10px;
+    box-shadow:0 2px 6px rgba(0,0,0,.04);
+}
+
+.kat-rozet{
+    background:#e0f2fe;
+    color:#0369a1;
+    font-size:11px;
+    font-weight:700;
+    padding:3px 10px;
+    border-radius:99px;
+}
+
+/* iPhone 13 - 390px */
+
+@media screen and (max-width:430px){
+
+    html,
+    body,
+    .stApp{
+        overflow-x:hidden !important;
     }
 
-    [data-testid="stAppViewContainer"] .main .block-container {
-        width: 100% !important;
-        max-width: 100% !important;
-        padding-left: 8px !important;
-        padding-right: 8px !important;
-        padding-top: 10px !important;
+    .main .block-container{
+        width:100% !important;
+        max-width:100% !important;
+        padding-left:6px !important;
+        padding-right:6px !important;
+        padding-top:10px !important;
     }
 
-    /* Sütunlar taşmadan yan yana eşit sığsın */
-    [data-testid="stHorizontalBlock"] {
-        display: flex !important;
-        flex-direction: row !important;
-        flex-wrap: nowrap !important;
-        gap: 6px !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        align-items: stretch !important;
+    div[data-testid="stHorizontalBlock"]{
+        display:flex !important;
+        flex-direction:row !important;
+        flex-wrap:nowrap !important;
+        gap:4px !important;
+        width:100% !important;
+        align-items:stretch !important;
     }
 
-    [data-testid="stHorizontalBlock"] > [data-testid="column"] {
-        flex: 1 1 0 !important;
-        min-width: 0 !important;
-        max-width: 100% !important;
+    div[data-testid="stHorizontalBlock"] > div[data-testid="column"]{
+        flex:1 1 0 !important;
+        min-width:0 !important;
+        width:auto !important;
     }
 
-    [data-testid="stHorizontalBlock"] > [data-testid="column"] > div,
-    [data-testid="stHorizontalBlock"] > [data-testid="column"] [data-testid="stVerticalBlock"],
-    [data-testid="stHorizontalBlock"] > [data-testid="column"] [data-testid="stElementContainer"],
-    [data-testid="stTextInput"],
-    [data-testid="stSelectbox"],
-    [data-baseweb="select"],
-    [data-baseweb="select"] > div,
-    [data-baseweb="input"],
-    input {
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
+    div[data-testid="stTextInput"],
+    div[data-testid="stSelectbox"],
+    div[data-baseweb="select"],
+    div[data-baseweb="input"],
+    input{
+        min-width:0 !important;
+        max-width:100% !important;
+        width:100% !important;
     }
 
-    input {
-        font-size: 13px !important;
-        padding-left: 8px !important;
-        padding-right: 8px !important;
+    div[data-testid="stTextInput"] input{
+        font-size:12px !important;
+        padding-left:6px !important;
+        padding-right:6px !important;
     }
 
-    .stk-banner {
-        padding: 12px 11px !important;
-        border-radius: 12px !important;
-        margin-bottom: 10px !important;
+    div[data-testid="stSelectbox"] div[data-baseweb="select"] > div{
+        font-size:12px !important;
     }
 
-    .stk-stat-grid {
-        gap: 5px !important;
+    .stk-banner{
+        padding:10px !important;
+        border-radius:10px !important;
+        margin-bottom:8px !important;
     }
 
-    .stk-stat-box {
-        padding: 7px 3px !important;
+    .stk-stat-grid{
+        gap:4px !important;
     }
 
-    .stk-stat-label {
-        font-size: 9.5px !important;
+    .stk-stat-box{
+        padding:6px 2px !important;
     }
 
-    .stk-stat-val {
-        font-size: 13px !important;
+    .stk-stat-label{
+        font-size:8px !important;
     }
 
-    .stk-header-bar {
-        padding: 9px 10px !important;
-        margin-bottom: 10px !important;
-        gap: 6px !important;
-        font-size: 12px !important;
+    .stk-stat-val{
+        font-size:11px !important;
     }
 
-    /* 4 işlem butonu tek satırda taşmadan ve görünür şekilde sığsın */
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) {
-        display: flex !important;
-        flex-direction: row !important;
-        flex-wrap: nowrap !important;
-        gap: 4px !important;
-        width: 100% !important;
-        overflow: visible !important;
+    .stk-header-bar{
+        padding:8px !important;
+        gap:4px !important;
+        font-size:11px !important;
     }
 
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) > [data-testid="column"] {
-        flex: 1 1 0 !important;
-        min-width: 0 !important;
+    div.stButton,
+    div.stButton > button{
+        width:100% !important;
     }
 
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton,
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button,
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button:disabled {
-        width: 100% !important;
-        min-width: 0 !important;
-        padding-left: 2px !important;
-        padding-right: 2px !important;
-        font-size: 10.5px !important;
-        line-height: 1.2 !important;
-        white-space: nowrap !important;
+    div.stButton > button{
+        min-width:0 !important;
+        font-size:9px !important;
+        padding:6px 2px !important;
+        line-height:1.1 !important;
+        white-space:nowrap !important;
     }
 
-    .mobil-kart {
-        padding: 10px !important;
-        margin-bottom: 8px !important;
+    .mobil-kart{
+        padding:8px !important;
+        margin-bottom:6px !important;
     }
 
-    .ozet-tablo-wrap {
-        width: 100% !important;
-        max-width: 100% !important;
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch !important;
+    .mobil-kart span,
+    .mobil-kart div{
+        font-size:11px !important;
     }
 
-    .ozet-tablo {
-        min-width: 480px !important;
-        font-size: 11px !important;
+    .kat-rozet{
+        font-size:9px !important;
+        padding:2px 6px !important;
+    }
+
+    .ozet-tablo{
+        min-width:390px !important;
+        width:100% !important;
+        font-size:10px !important;
     }
 
     .ozet-tablo th,
-    .ozet-tablo td {
-        padding: 7px 8px !important;
+    .ozet-tablo td{
+        padding:5px 6px !important;
     }
 }
-</style>""",
-        unsafe_allow_html=True,
-    )
+
+</style>
+""", unsafe_allow_html=True)
 
     df_all = verileri_getir()
 
@@ -688,5 +702,9 @@ f"""<div class="ozet-tablo-wrap">
 
 
 if __name__ == "__main__":
-    st.set_page_config(page_title="STOK TAKİP PROGRAMI", layout="centered")
+    st.set_page_config(
+        page_title="STOK TAKİP PROGRAMI",
+        layout="wide",
+        initial_sidebar_state="collapsed"
+    )
     stok_karti_bileseni()
