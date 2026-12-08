@@ -519,9 +519,12 @@ f"""<div class="stk-banner">
 
         guncelle_pasif = st.session_state["secili_id"] is None
 
-        b1, b2, b3, b4 = st.columns(4, gap="small")
-        with b1:
-            if st.button("💾 Kaydet", type="primary"):
+        satir1_col1, satir1_col2 = st.columns(2)
+        satir2_col1, satir2_col2 = st.columns(2)
+        # 1. SATIR
+
+        with satir1_col1:
+            if st.button("💾 Kaydet", type="primary", use_container_width=True):
                 if not stok_adi.strip():
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
@@ -530,7 +533,8 @@ f"""<div class="stk-banner">
                     kat_kayit = kategori.strip() if kategori.strip() else "Genel"
                     try:
                         conn.execute("""
-                            INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
+                            INSERT INTO stok_kartlari
+                            (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             kod_kayit,
@@ -543,24 +547,40 @@ f"""<div class="stk-banner">
                             metni_sayiya_cevir(kritik_str)
                         ))
                         conn.commit()
-                        st.session_state["_bildirim"] = ("success", f"'{stok_adi}' ({kod_kayit}) kaydedildi!")
+                        st.session_state["_bildirim"] = (
+                            "success",
+                            f"'{stok_adi}' ({kod_kayit}) kaydedildi!"
+                        )
                         formu_hazirla(None)
                         st.rerun()
+
                     except sqlite3.IntegrityError:
                         st.error("Bu stok kodu zaten kayıtlı!")
+
                     finally:
                         conn.close()
 
-        with b2:
-            if st.button("✏️ Güncelle", disabled=guncelle_pasif):
+        with satir1_col2:
+            if st.button(
+                "✏️ Güncelle",
+                disabled=guncelle_pasif,
+                use_container_width=True
+            ):
                 if not stok_adi.strip():
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
                     conn = get_connection()
+
                     try:
                         conn.execute("""
                             UPDATE stok_kartlari
-                            SET stok_kodu=?, stok_adi=?, birim=?, kategori=?, alis_fiyati=?, satis_fiyati=?, kritik_stok=?
+                            SET stok_kodu=?,
+                                stok_adi=?,
+                                birim=?,
+                                kategori=?,
+                                alis_fiyati=?,
+                                satis_fiyati=?,
+                                kritik_stok=?
                             WHERE id=?
                         """, (
                             stok_kodu.strip(),
@@ -572,35 +592,59 @@ f"""<div class="stk-banner">
                             metni_sayiya_cevir(kritik_str),
                             st.session_state["secili_id"]
                         ))
+
                         conn.commit()
-                        st.session_state["_bildirim"] = ("success", "Stok kartı güncellendi!")
+                        st.session_state["_bildirim"] = (
+                            "success",
+                            "Stok kartı güncellendi!"
+                        )
+
                         formu_hazirla(None)
                         st.rerun()
+
                     except sqlite3.IntegrityError:
-                        st.error("Bu stok kodu başka bir kayıt tarafından kullanılıyor!")
+                        st.error(
+                            "Bu stok kodu başka bir kayıt tarafından kullanılıyor!"
+                        )
+
                     finally:
                         conn.close()
 
-        with b3:
-            if st.button("🗑️ Sil", disabled=guncelle_pasif):
+
+        # 2. SATIR
+
+        with satir2_col1:
+            if st.button(
+                "🗑️ Sil",
+                disabled=guncelle_pasif,
+                use_container_width=True
+            ):
                 conn = get_connection()
-                conn.execute("DELETE FROM stok_kartlari WHERE id=?", (st.session_state["secili_id"],))
+
+                conn.execute(
+                    "DELETE FROM stok_kartlari WHERE id=?",
+                    (st.session_state["secili_id"],)
+                )
+
                 conn.commit()
                 conn.close()
-                st.session_state["_bildirim"] = ("warning", "Kayıt silindi.")
+
+                st.session_state["_bildirim"] = (
+                    "warning",
+                    "Kayıt silindi."
+                )
+
                 formu_hazirla(None)
                 st.rerun()
 
-        with b4:
-            st.button("🧹 Temizle", on_click=formu_hazirla, args=(None,))
-
-    if "_bildirim" in st.session_state and st.session_state["_bildirim"]:
-        tur_msg, icerik_msg = st.session_state["_bildirim"]
-        st.session_state["_bildirim"] = None
-        if tur_msg == "success":
-            st.success(icerik_msg)
-        elif tur_msg == "warning":
-            st.warning(icerik_msg)
+        with satir2_col2:
+            st.button(
+                "🧹 Temizle",
+                on_click=formu_hazirla,
+                args=(None,),
+                use_container_width=True
+            )
+            
 
     st.markdown(
 """<div class="stk-header-bar" style="margin-top:12px;">
