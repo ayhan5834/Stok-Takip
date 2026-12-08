@@ -190,6 +190,18 @@ def stok_karti_bileseni():
     box-shadow: 0 1px 3px rgba(0,0,0,0.04);
 }
 
+.form-buton-satiri [data-testid="stHorizontalBlock"] {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    align-items: center !important;
+}
+.form-buton-satiri [data-testid="column"] {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+}
 .form-buton-satiri div.stButton,
 .form-buton-satiri div.stButton > button,
 .form-buton-satiri div.stButton > button:disabled {
@@ -197,6 +209,7 @@ def stok_karti_bileseni():
     min-width: 64px !important;
     padding: 4px 12px !important;
     font-size: 12.5px !important;
+    white-space: nowrap !important;
 }
 div.stButton > button[kind="primary"] {
     background-color: #164e63;
@@ -374,7 +387,7 @@ f"""<div class="stk-banner">
         guncelle_pasif = st.session_state["secili_id"] is None
 
         st.markdown('<div class="form-buton-satiri">', unsafe_allow_html=True)
-        b1, b2, b3, b4 = st.columns([1, 1, 1, 1], gap="small")
+        b1, b2, b3, b4 = st.columns(4, gap="small")
         with b1:
             if st.button("💾 Kaydet", type="primary"):
                 if not stok_adi.strip():
