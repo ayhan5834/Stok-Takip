@@ -280,7 +280,7 @@ div.stButton > button[kind="primary"]:hover {
     border-radius: 99px;
 }
 
-/* iPhone 13: yatay yerleşim ve taşma kontrolü */
+/* iPhone 13: yatay yerlesim ve tasma kontrolu */
 @media screen and (max-width: 600px) {
     .stApp,
     [data-testid="stAppViewContainer"],
@@ -301,26 +301,24 @@ div.stButton > button[kind="primary"]:hover {
         padding-top: 10px !important;
     }
 
-    /* ÖNEMLİ: Sütunları artık %100'e zorlamıyoruz.
-       İki sütunlu alanlar telefonda yan yana kalır. */
     [data-testid="stHorizontalBlock"] {
         display: flex !important;
         flex-direction: row !important;
         flex-wrap: nowrap !important;
-        gap: 7px !important;
+        gap: 8px !important;
         width: 100% !important;
+        max-width: 100% !important;
         min-width: 0 !important;
         align-items: flex-start !important;
     }
 
     [data-testid="stHorizontalBlock"] > [data-testid="column"] {
-        flex: 1 1 0% !important;
-        width: 0 !important;
+        flex: 1 1 50% !important;
+        width: 50% !important;
         min-width: 0 !important;
-        max-width: 100% !important;
+        max-width: 50% !important;
     }
 
-    /* İçeriklerin kendi genişlikleri sütunu büyütmesin */
     [data-testid="stVerticalBlock"],
     [data-testid="stElementContainer"],
     [data-testid="stMarkdown"],
@@ -333,17 +331,14 @@ div.stButton > button[kind="primary"]:hover {
     input,
     textarea,
     [data-baseweb="select"],
+    [data-baseweb="select"] > div,
     [data-testid="stSelectbox"],
-    [data-testid="stTextInput"] {
+    [data-testid="stTextInput"],
+    [data-testid="stTextInput"] > div > div {
         width: 100% !important;
         max-width: 100% !important;
         min-width: 0 !important;
         box-sizing: border-box !important;
-    }
-
-    /* Üç fiyat alanı aynı satırda, dar ve dengeli */
-    [data-testid="stHorizontalBlock"]:has([data-testid="stTextInput"]) {
-        min-width: 0 !important;
     }
 
     .stk-banner {
@@ -383,7 +378,7 @@ div.stButton > button[kind="primary"]:hover {
         font-size: 12px !important;
     }
 
-    /* Dört işlem butonu: iki sütun, iki satır */
+    /* Dort islem butonu: iki sutun, iki satir */
     [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) {
         display: grid !important;
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
@@ -392,9 +387,10 @@ div.stButton > button[kind="primary"]:hover {
     }
 
     [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) > [data-testid="column"] {
+        flex: initial !important;
         width: 100% !important;
         min-width: 0 !important;
-        flex: initial !important;
+        max-width: 100% !important;
     }
 
     [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) button {
