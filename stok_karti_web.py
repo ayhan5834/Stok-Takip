@@ -151,9 +151,14 @@ def canli_para_formati_aktif_et():
 def stok_karti_bileseni():
     st.markdown(
 """<style>
+*, *::before, *::after {
+    box-sizing: border-box !important;
+}
+
 .stApp {
     background-color: #f4f6f8;
 }
+
 .stk-banner {
     background: linear-gradient(135deg, #164e63 0%, #0f766e 100%);
     color: white;
@@ -164,7 +169,7 @@ def stok_karti_bileseni():
 }
 .stk-stat-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
     margin-top: 12px;
 }
@@ -174,6 +179,7 @@ def stok_karti_bileseni():
     border-radius: 10px;
     padding: 10px 6px;
     text-align: center;
+    min-width: 0;
 }
 .stk-stat-label { font-size: 11px; color: #ccfbf1; }
 .stk-stat-val { font-size: 16px; font-weight: 700; margin-top: 2px; }
@@ -190,31 +196,6 @@ def stok_karti_bileseni():
     box-shadow: 0 1px 3px rgba(0,0,0,0.04);
 }
 
-/* Form buton satiri: mobil/dar ekranda da tek satir ve esit genislik */
-[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) {
-    display: flex !important;
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-    gap: 6px !important;
-    align-items: center !important;
-    justify-content: flex-start !important;
-    width: 100% !important;
-    overflow-x: auto !important;
-}
-[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) > [data-testid="column"] {
-    flex: 0 0 auto !important;
-    width: auto !important;
-    min-width: 0 !important;
-}
-[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton,
-[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button,
-[data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button:disabled {
-    width: fit-content !important;
-    min-width: 64px !important;
-    padding: 4px 12px !important;
-    font-size: 12.5px !important;
-    white-space: nowrap !important;
-}
 div.stButton > button[kind="primary"] {
     background-color: #164e63;
     border-color: #164e63;
@@ -280,141 +261,120 @@ div.stButton > button[kind="primary"]:hover {
     border-radius: 99px;
 }
 
-/* iPhone 13: yatay yerlesim ve tasma kontrolu */
-@media screen and (max-width: 600px) {
-    .stApp,
+/* Mobil ve dar ekranlar (iPhone 13: 390px) */
+@media screen and (max-width: 640px) {
     [data-testid="stAppViewContainer"],
     [data-testid="stMain"],
     section.main {
         width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
+        max-width: 100vw !important;
         overflow-x: hidden !important;
     }
 
     [data-testid="stAppViewContainer"] .main .block-container {
         width: 100% !important;
         max-width: 100% !important;
-        min-width: 0 !important;
         padding-left: 8px !important;
         padding-right: 8px !important;
         padding-top: 10px !important;
     }
 
+    /* Sütunlar taşmadan yan yana eşit sığsın */
     [data-testid="stHorizontalBlock"] {
         display: flex !important;
         flex-direction: row !important;
         flex-wrap: nowrap !important;
-        gap: 8px !important;
+        gap: 6px !important;
         width: 100% !important;
         max-width: 100% !important;
-        min-width: 0 !important;
-        align-items: flex-start !important;
+        align-items: stretch !important;
     }
 
     [data-testid="stHorizontalBlock"] > [data-testid="column"] {
-        flex: 1 1 50% !important;
-        width: 50% !important;
-        min-width: 0 !important;
-        max-width: 50% !important;
-    }
-
-    [data-testid="stVerticalBlock"],
-    [data-testid="stElementContainer"],
-    [data-testid="stMarkdown"],
-    [data-testid="stMarkdownContainer"],
-    [data-testid="column"] > div {
+        flex: 1 1 0 !important;
         min-width: 0 !important;
         max-width: 100% !important;
     }
 
-    input,
-    textarea,
+    [data-testid="stHorizontalBlock"] > [data-testid="column"] > div,
+    [data-testid="stHorizontalBlock"] > [data-testid="column"] [data-testid="stVerticalBlock"],
+    [data-testid="stHorizontalBlock"] > [data-testid="column"] [data-testid="stElementContainer"],
+    [data-testid="stTextInput"],
+    [data-testid="stSelectbox"],
     [data-baseweb="select"],
     [data-baseweb="select"] > div,
-    [data-testid="stSelectbox"],
-    [data-testid="stTextInput"],
-    [data-testid="stTextInput"] > div > div {
+    [data-baseweb="input"],
+    input {
         width: 100% !important;
         max-width: 100% !important;
         min-width: 0 !important;
-        box-sizing: border-box !important;
+    }
+
+    input {
+        font-size: 13px !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
     }
 
     .stk-banner {
-        padding: 11px !important;
+        padding: 12px 11px !important;
         border-radius: 12px !important;
-        margin-bottom: 9px !important;
+        margin-bottom: 10px !important;
     }
 
     .stk-stat-grid {
-        display: grid !important;
-        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
         gap: 5px !important;
     }
 
     .stk-stat-box {
-        min-width: 0 !important;
-        padding: 7px 2px !important;
+        padding: 7px 3px !important;
     }
 
     .stk-stat-label {
-        font-size: 9px !important;
-        line-height: 1.15 !important;
-        overflow-wrap: anywhere !important;
+        font-size: 9.5px !important;
     }
 
     .stk-stat-val {
-        font-size: 12px !important;
-        line-height: 1.2 !important;
-        overflow-wrap: anywhere !important;
+        font-size: 13px !important;
     }
 
     .stk-header-bar {
-        padding: 9px !important;
-        margin-bottom: 9px !important;
-        gap: 5px !important;
-        flex-wrap: wrap !important;
+        padding: 9px 10px !important;
+        margin-bottom: 10px !important;
+        gap: 6px !important;
         font-size: 12px !important;
     }
 
-    /* Dort islem butonu: iki sutun, iki satir */
+    /* 4 işlem butonu tek satırda taşmadan ve görünür şekilde sığsın */
     [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) {
-        display: grid !important;
-        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        gap: 6px !important;
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        gap: 4px !important;
+        width: 100% !important;
         overflow: visible !important;
     }
 
     [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) > [data-testid="column"] {
-        flex: initial !important;
-        width: 100% !important;
+        flex: 1 1 0 !important;
         min-width: 0 !important;
-        max-width: 100% !important;
     }
 
-    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) button {
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton,
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button,
+    [data-testid="stHorizontalBlock"]:has(button:has-text("Kaydet")) div.stButton > button:disabled {
         width: 100% !important;
         min-width: 0 !important;
-        min-height: 38px !important;
-        padding: 6px 2px !important;
-        font-size: 11px !important;
-        white-space: normal !important;
+        padding-left: 2px !important;
+        padding-right: 2px !important;
+        font-size: 10.5px !important;
+        line-height: 1.2 !important;
+        white-space: nowrap !important;
     }
 
     .mobil-kart {
-        padding: 9px !important;
+        padding: 10px !important;
         margin-bottom: 8px !important;
-        overflow-wrap: anywhere !important;
-    }
-
-    .mobil-kart > div:first-child {
-        flex-wrap: wrap !important;
-        gap: 5px !important;
-    }
-
-    .mobil-kart > div:nth-child(3) {
-        gap: 5px 8px !important;
     }
 
     .ozet-tablo-wrap {
@@ -425,22 +385,15 @@ div.stButton > button[kind="primary"]:hover {
     }
 
     .ozet-tablo {
-        min-width: 540px !important;
-        font-size: 10px !important;
+        min-width: 480px !important;
+        font-size: 11px !important;
     }
 
     .ozet-tablo th,
     .ozet-tablo td {
         padding: 7px 8px !important;
     }
-
-    iframe,
-    img,
-    svg {
-        max-width: 100% !important;
-    }
 }
-
 </style>""",
         unsafe_allow_html=True,
     )
