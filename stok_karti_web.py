@@ -149,6 +149,12 @@ def canli_para_formati_aktif_et():
 
 
 def stok_karti_bileseni():
+    duzenleme_aktif = bool(st.session_state.get("secili_id"))
+    kaydet_primary = not duzenleme_aktif
+    guncelle_primary = duzenleme_aktif
+    sil_primary = duzenleme_aktif
+    guncelle_pasif = not duzenleme_aktif
+
     st.markdown("""
 <style>
 
@@ -209,16 +215,37 @@ def stok_karti_bileseni():
     box-shadow:0 1px 3px rgba(0,0,0,.04);
 }
 
-div.stButton > button[kind="primary"]{
-    background-color:#164e63;
-    border-color:#164e63;
-    color:#ffffff;
-    font-weight:700;
+/* Primary buton rengi (aktif olan işlem butonu) */
+div.stButton > button[kind="primary"],
+div.stButton > button[data-testid="stBaseButton-primary"]{
+    background-color:#164e63 !important;
+    border-color:#164e63 !important;
+    color:#ffffff !important;
+    font-weight:700 !important;
+    opacity:1 !important;
 }
 
-div.stButton > button[kind="primary"]:hover{
-    background-color:#0f766e;
-    border-color:#0f766e;
+div.stButton > button[kind="primary"]:hover,
+div.stButton > button[data-testid="stBaseButton-primary"]:hover{
+    background-color:#0f766e !important;
+    border-color:#0f766e !important;
+    color:#ffffff !important;
+}
+
+/* Secondary / pasif buton rengi (beyaz) */
+div.stButton > button[kind="secondary"],
+div.stButton > button[data-testid="stBaseButton-secondary"],
+div.stButton > button:disabled{
+    background-color:#ffffff !important;
+    border-color:#cbd5e1 !important;
+    color:#0f172a !important;
+    font-weight:600 !important;
+    opacity:1 !important;
+}
+
+div.stButton > button:disabled{
+    color:#94a3b8 !important;
+    cursor:not-allowed !important;
 }
 
 .ozet-tablo-wrap{
@@ -382,7 +409,6 @@ div.stButton > button[kind="primary"]:hover{
 
     rev = st.session_state["form_rev"]
     k_ad = f"stk_adi_input_{rev}"
-    k_kod = f"stk_kodu_input_{rev}"
     k_birim = f"stk_birim_input_{rev}"
     k_kat = f"stk_kat_input_{rev}"
     k_alis = f"stk_alis_input_{rev}"
@@ -402,17 +428,14 @@ div.stButton > button[kind="primary"]:hover{
         if not row_dict:
             st.session_state["secili_id"] = None
             st.session_state[f"stk_adi_input_{yeni_rev}"] = ""
-            st.session_state[f"stk_kodu_input_{yeni_rev}"] = ""
             st.session_state[f"stk_birim_input_{yeni_rev}"] = "Adet"
             st.session_state[f"stk_kat_input_{yeni_rev}"] = ""
-
             st.session_state[f"stk_alis_input_{yeni_rev}"] = ""
             st.session_state[f"stk_satis_input_{yeni_rev}"] = ""
             st.session_state[f"stk_kritik_input_{yeni_rev}"] = ""
         else:
             st.session_state["secili_id"] = int(row_dict["id"])
             st.session_state[f"stk_adi_input_{yeni_rev}"] = str(row_dict.get("stok_adi") or "")
-            st.session_state[f"stk_kodu_input_{yeni_rev}"] = str(row_dict.get("stok_kodu") or "")
             birim_val = str(row_dict.get("birim") or "Adet")
             st.session_state[f"stk_birim_input_{yeni_rev}"] = birim_val if birim_val in BIRIM_SECENEKLERI else "Adet"
             st.session_state[f"stk_kat_input_{yeni_rev}"] = str(row_dict.get("kategori") or "")
@@ -474,8 +497,17 @@ f"""<div class="stk-banner">
     with st.container(border=True):
         c_sol, c_sag = st.columns(2)
         with c_sol:
-            stok_kodu = st.text_input("Stok Kodu", placeholder="", key=k_kod)
-            birim = st.selectbox("Birim", BIRIM_SECENEKLERI, key=k_birim)
+            otomatik_kod = otomatik_kod_uret(df_all)
+            st.text_input(
+                "Stok Kodu",
+                value=otomatik_kod,
+                disabled=True
+            )
+            birim = st.selectbox(
+                "Birim",
+                BIRIM_SECENEKLERI,
+                key=k_birim
+            )
         with c_sag:
             stok_adi = st.text_input("Stok Adı *", placeholder="", key=k_ad)
             kategori = st.text_input("Stok Türü / Kategori", placeholder="", key=k_kat)
@@ -489,65 +521,51 @@ f"""<div class="stk-banner">
             with f_col3:
                 kritik_str = st.text_input("Kritik Uyarı", placeholder="0,00", key=k_kritik)
 
-        guncelle_pasif = st.session_state["secili_id"] is None
-
         satir1_col1, satir1_col2 = st.columns(2)
         satir2_col1, satir2_col2 = st.columns(2)
 
         # 1. SATIR
         with satir1_col1:
-            if st.button("💾 Kaydet", type="primary", use_container_width=True):
+            if st.button(
+                "💾 Kaydet",
+                type="primary" if kaydet_primary else "secondary",
+                disabled=duzenleme_aktif,
+                use_container_width=True
+            ):
                 ad_temiz = (stok_adi or "").strip()
-                kod_girilen = (stok_kodu or "").strip()
                 kat_kayit = (kategori or "").strip() or "Genel"
                 if not ad_temiz:
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
                     conn = get_connection()
                     try:
-                        if kod_girilen:
-                            kod_kayit = kod_girilen
-                            conn.execute("""
-                                INSERT INTO stok_kartlari
-                                (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            """, (
-                                kod_kayit,
-                                ad_temiz,
-                                birim,
-                                kat_kayit,
-                                metni_sayiya_cevir(alis_str),
-                                metni_sayiya_cevir(satis_str),
-                                0.0,
-                                metni_sayiya_cevir(kritik_str)
-                            ))
-                        else:
-                            kod_kayit = otomatik_kod_uret(df_all)
-                            eklendi = False
-                            for _ in range(20):
-                                try:
-                                    conn.execute("""
-                                        INSERT INTO stok_kartlari
-                                        (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
-                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                                    """, (
-                                        kod_kayit,
-                                        ad_temiz,
-                                        birim,
-                                        kat_kayit,
-                                        metni_sayiya_cevir(alis_str),
-                                        metni_sayiya_cevir(satis_str),
-                                        0.0,
-                                        metni_sayiya_cevir(kritik_str)
-                                    ))
-                                    eklendi = True
-                                    break
-                                except sqlite3.IntegrityError:
-                                    m = re.search(r"(\d+)$", kod_kayit)
-                                    yeni_s = (int(m.group(1)) + 1) if m else 1
-                                    kod_kayit = f"STK-{yeni_s:04d}"
-                            if not eklendi:
-                                raise sqlite3.IntegrityError("Otomatik kod çakışması")
+                        guncel_df = pd.read_sql_query("SELECT stok_kodu FROM stok_kartlari", conn)
+                        kod_kayit = otomatik_kod_uret(guncel_df)
+                        eklendi = False
+                        for _ in range(50):
+                            try:
+                                conn.execute("""
+                                    INSERT INTO stok_kartlari
+                                    (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                """, (
+                                    kod_kayit,
+                                    ad_temiz,
+                                    birim,
+                                    kat_kayit,
+                                    metni_sayiya_cevir(alis_str),
+                                    metni_sayiya_cevir(satis_str),
+                                    0.0,
+                                    metni_sayiya_cevir(kritik_str)
+                                ))
+                                eklendi = True
+                                break
+                            except sqlite3.IntegrityError:
+                                m = re.search(r"(\d+)$", kod_kayit)
+                                yeni_s = (int(m.group(1)) + 1) if m else 1
+                                kod_kayit = f"STK-{yeni_s:04d}"
+                        if not eklendi:
+                            raise sqlite3.IntegrityError("Otomatik kod üretilemedi")
 
                         conn.commit()
                         st.session_state["_bildirim"] = (
@@ -567,22 +585,19 @@ f"""<div class="stk-banner">
         with satir1_col2:
             if st.button(
                 "✏️ Güncelle",
+                type="primary" if guncelle_primary else "secondary",
                 disabled=guncelle_pasif,
                 use_container_width=True
             ):
                 ad_temiz = (stok_adi or "").strip()
-                kod_temiz = (stok_kodu or "").strip()
                 if not ad_temiz:
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
                     conn = get_connection()
                     try:
-                        if not kod_temiz:
-                            kod_temiz = otomatik_kod_uret(df_all)
                         conn.execute("""
                             UPDATE stok_kartlari
-                            SET stok_kodu=?,
-                                stok_adi=?,
+                            SET stok_adi=?,
                                 birim=?,
                                 kategori=?,
                                 alis_fiyati=?,
@@ -590,7 +605,6 @@ f"""<div class="stk-banner">
                                 kritik_stok=?
                             WHERE id=?
                         """, (
-                            kod_temiz,
                             ad_temiz,
                             birim,
                             (kategori or "").strip() or "Genel",
@@ -599,20 +613,16 @@ f"""<div class="stk-banner">
                             metni_sayiya_cevir(kritik_str),
                             st.session_state["secili_id"]
                         ))
-
                         conn.commit()
                         st.session_state["_bildirim"] = (
                             "success",
                             "Stok kartı güncellendi!"
                         )
-
                         formu_hazirla(None)
                         st.rerun()
 
                     except sqlite3.IntegrityError:
-                        st.error(
-                            "Bu stok kodu başka bir kayıt tarafından kullanılıyor!"
-                        )
+                        st.error("Bu stok kodu başka bir kayıt tarafından kullanılıyor!")
                     except Exception as exc:
                         st.error(f"Güncelleme sırasında hata oluştu: {exc}")
                     finally:
@@ -622,6 +632,7 @@ f"""<div class="stk-banner">
         with satir2_col1:
             if st.button(
                 "🗑️ Sil",
+                type="primary" if sil_primary else "secondary",
                 disabled=guncelle_pasif,
                 use_container_width=True
             ):
@@ -644,6 +655,7 @@ f"""<div class="stk-banner">
         with satir2_col2:
             st.button(
                 "🧹 Temizle",
+                type="secondary",
                 on_click=formu_hazirla,
                 args=(None,),
                 use_container_width=True
@@ -703,6 +715,7 @@ f"""<div class="mobil-kart">
                 st.button(
                     f"✏️ Düzenle ({r['stok_kodu']})",
                     key=f"duzenle_btn_{r['id']}_{rev}",
+                    type="secondary",
                     on_click=formu_hazirla,
                     args=(r.to_dict(),),
                     use_container_width=True
@@ -740,6 +753,7 @@ f"""<div class="ozet-tablo-wrap">
             if secilen_etiket != "— Stok Kartı Seçin —":
                 st.button(
                     "📌 Seçili Kaydı Forma Aktar",
+                    type="secondary",
                     on_click=formu_hazirla,
                     args=(secenekler[secilen_etiket],),
                     use_container_width=True
