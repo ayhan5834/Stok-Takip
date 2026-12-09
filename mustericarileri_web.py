@@ -1,7 +1,10 @@
 import os
+import re
 import sqlite3
+import html
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stok_takip.db")
 
@@ -17,6 +20,173 @@ def _normalize_text(val):
         return ""
     s = str(val).strip()
     return "" if s.lower() == "none" else s
+
+
+def _sanitize_vergi_no(val):
+    rakamlar = re.sub(r"\D", "", _normalize_text(val))
+    return rakamlar[:11]
+
+
+def _format_telefon(val):
+    rakamlar = re.sub(r"\D", "", _normalize_text(val))
+    if not rakamlar:
+        return ""
+    if not rakamlar.startswith("0"):
+        rakamlar = ("0" + rakamlar)[:11]
+    else:
+        rakamlar = rakamlar[:11]
+
+    if len(rakamlar) <= 1:
+        return "0 ("
+    if len(rakamlar) <= 4:
+        return f"0 ({rakamlar[1:]}"
+    if len(rakamlar) <= 7:
+        return f"0 ({rakamlar[1:4]}) {rakamlar[4:]}"
+    if len(rakamlar) <= 9:
+        return f"0 ({rakamlar[1:4]}) {rakamlar[4:7]} {rakamlar[7:]}"
+    return f"0 ({rakamlar[1:4]}) {rakamlar[4:7]} {rakamlar[7:9]} {rakamlar[9:11]}"
+
+
+def _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi):
+    if not _normalize_text(ticari_unvan):
+        return False, "Lütfen Ticari Ünvan alanını doldurun."
+
+    eposta_temiz = _normalize_text(eposta)
+    if eposta_temiz and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", eposta_temiz):
+        return False, "Lütfen geçerli bir e-posta adresi girin (örnek: ad@firma.com)."
+
+    ilce_temiz = _normalize_text(ilce)
+    if ilce_temiz and re.search(r"[0-9\u0660-\u0669\u06F0-\u06F9]", ilce_temiz):
+        return False, "İlçe alanına rakam girilemez."
+
+    vd_temiz = _normalize_text(vergi_dairesi)
+    if vd_temiz and re.search(r"[0-9\u0660-\u0669\u06F0-\u06F9]", vd_temiz):
+        return False, "Vergi Dairesi alanına rakam girilemez."
+
+    return True, ""
+
+
+def _canli_tel_ve_vno_aktif_et():
+    components.html(
+        """
+        <script>
+        const doc = window.parent.document;
+
+        function nativeInputSet(input, value) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+            setter.call(input, value);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+
+        function formatTelStr(raw) {
+            let digits = (raw || "").replace(/\D/g, "");
+            if (!digits) return "";
+            if (!digits.startsWith("0")) {
+                digits = ("0" + digits).slice(0, 11);
+            } else {
+                digits = digits.slice(0, 11);
+            }
+            if (digits.length <= 1) return "0 (";
+            if (digits.length <= 4) return "0 (" + digits.slice(1);
+            if (digits.length <= 7) return "0 (" + digits.slice(1, 4) + ") " + digits.slice(4);
+            if (digits.length <= 9) return "0 (" + digits.slice(1, 4) + ") " + digits.slice(4, 7) + " " + digits.slice(7);
+            return "0 (" + digits.slice(1, 4) + ") " + digits.slice(4, 7) + " " + digits.slice(7, 9) + " " + digits.slice(9, 11);
+        }
+
+        function formatTelInput(e) {
+            if (e.isTrusted === false) return;
+            const input = e.target;
+            const formatted = formatTelStr(input.value);
+            if (input.value !== formatted) {
+                nativeInputSet(input, formatted);
+            }
+        }
+
+        function formatVnoInput(e) {
+            if (e.isTrusted === false) return;
+            const input = e.target;
+            const cleaned = (input.value || "").replace(/\D/g, "").slice(0, 11);
+            if (input.value !== cleaned) {
+                nativeInputSet(input, cleaned);
+            }
+        }
+
+        function stripDigits(val) {
+            return (val || "").replace(/[0-9\u0660-\u0669\u06F0-\u06F9]/g, "");
+        }
+
+        function blockDigitsKeydown(e) {
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (/^[0-9]$/.test(e.key) || (e.code && e.code.startsWith("Numpad") && e.key.length === 1 && /[0-9]/.test(e.key))) {
+                e.preventDefault();
+            }
+        }
+
+        function blockDigitsInput(e) {
+            if (e.isTrusted === false) return;
+            const input = e.target;
+            const cleaned = stripDigits(input.value);
+            if (input.value !== cleaned) {
+                nativeInputSet(input, cleaned);
+            }
+        }
+
+        function blockDigitsPaste(e) {
+            const clipboardData = e.clipboardData || window.clipboardData;
+            if (!clipboardData) return;
+            const pasted = clipboardData.getData("text") || "";
+            const cleaned = stripDigits(pasted);
+            if (pasted !== cleaned) {
+                e.preventDefault();
+                const input = e.target;
+                const start = input.selectionStart ?? input.value.length;
+                const end = input.selectionEnd ?? input.value.length;
+                const nextVal = stripDigits(input.value.slice(0, start) + cleaned + input.value.slice(end));
+                nativeInputSet(input, nextVal);
+            }
+        }
+
+        function getLabelText(input) {
+            const field = input.closest('[data-testid="stTextInput"]');
+            if (!field) return "";
+            const lbl = field.querySelector("label");
+            const aria = input.getAttribute("aria-label") || "";
+            return ((lbl ? lbl.innerText : "") + " " + aria).toLowerCase().trim();
+        }
+
+        function bagla() {
+            const inputs = doc.querySelectorAll('[data-testid="stTextInput"] input');
+            inputs.forEach(input => {
+                const lblText = getLabelText(input);
+                if (lblText.includes("telefon") && !input.dataset.telFormatBagli) {
+                    input.dataset.telFormatBagli = "true";
+                    input.setAttribute("inputmode", "tel");
+                    input.setAttribute("maxlength", "17");
+                    input.addEventListener("input", formatTelInput);
+                }
+                if ((lblText.includes("vergi no") || lblText.includes("tckn")) && !input.dataset.vnoFormatBagli) {
+                    input.dataset.vnoFormatBagli = "true";
+                    input.setAttribute("inputmode", "numeric");
+                    input.setAttribute("maxlength", "11");
+                    input.addEventListener("input", formatVnoInput);
+                }
+                if ((lblText.includes("ilçe") || lblText.includes("ilce") || lblText.includes("vergi dairesi")) && !input.dataset.noDigitBagli) {
+                    input.dataset.noDigitBagli = "true";
+                    input.addEventListener("keydown", blockDigitsKeydown);
+                    input.addEventListener("input", blockDigitsInput);
+                    input.addEventListener("paste", blockDigitsPaste);
+                }
+            });
+        }
+
+        bagla();
+        const observer = new MutationObserver(bagla);
+        observer.observe(doc.body, { childList: true, subtree: true });
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
 
 
 def _get_table_columns(c):
@@ -74,7 +244,6 @@ def init_cari_db():
 
     mevcut_sutunlar = _get_table_columns(c)
 
-    # 'None' metnine dönüşmüş değerleri temizle
     c.execute(
         "UPDATE cariler SET ticari_unvan = '' WHERE LOWER(TRIM(COALESCE(ticari_unvan, ''))) = 'none'"
     )
@@ -169,13 +338,14 @@ def add_cari(
     sokak,
     kapi_no,
 ):
+    valid, err = _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi)
+    if not valid:
+        return False, err
+
     conn = _get_conn()
     c = conn.cursor()
     try:
         unvan_temiz = _normalize_text(ticari_unvan)
-        if not unvan_temiz:
-            return False, "Lütfen Ticari Ünvan alanını doldurun."
-
         mevcut_sutunlar = _get_table_columns(c)
         has_unvan = "unvan" in mevcut_sutunlar
         has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
@@ -190,8 +360,8 @@ def add_cari(
                     "grubu": _normalize_text(grubu) or "GENEL",
                     "yetkili_kisi": _normalize_text(yetkili_kisi),
                     "vergi_dairesi": _normalize_text(vergi_dairesi),
-                    "vergi_no": _normalize_text(vergi_no),
-                    "telefon": _normalize_text(telefon),
+                    "vergi_no": _sanitize_vergi_no(vergi_no),
+                    "telefon": _format_telefon(telefon),
                     "eposta": _normalize_text(eposta),
                     "il": _normalize_text(il),
                     "ilce": _normalize_text(ilce),
@@ -247,13 +417,14 @@ def update_cari(
     sokak,
     kapi_no,
 ):
+    valid, err = _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi)
+    if not valid:
+        return False, err
+
     conn = _get_conn()
     c = conn.cursor()
     try:
         unvan_temiz = _normalize_text(ticari_unvan)
-        if not unvan_temiz:
-            return False, "Lütfen Ticari Ünvan alanını doldurun."
-
         mevcut_sutunlar = _get_table_columns(c)
         has_unvan = "unvan" in mevcut_sutunlar
         has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
@@ -263,8 +434,8 @@ def update_cari(
             "grubu": _normalize_text(grubu) or "GENEL",
             "yetkili_kisi": _normalize_text(yetkili_kisi),
             "vergi_dairesi": _normalize_text(vergi_dairesi),
-            "vergi_no": _normalize_text(vergi_no),
-            "telefon": _normalize_text(telefon),
+            "vergi_no": _sanitize_vergi_no(vergi_no),
+            "telefon": _format_telefon(telefon),
             "eposta": _normalize_text(eposta),
             "il": _normalize_text(il),
             "ilce": _normalize_text(ilce),
@@ -313,104 +484,181 @@ def format_tl(val):
     return f"₺ {s}"
 
 
+def _format_acik_adres(row):
+    mah = _normalize_text(row.get("mahalle"))
+    cad = _normalize_text(row.get("cadde"))
+    sok = _normalize_text(row.get("sokak"))
+    no = _normalize_text(row.get("kapi_no"))
+    ilce = _normalize_text(row.get("ilce"))
+    il = _normalize_text(row.get("il"))
+
+    parcalar = []
+    if mah:
+        parcalar.append(f"{mah} Mah.")
+    if cad:
+        parcalar.append(f"{cad} Cad.")
+    if sok:
+        parcalar.append(f"{sok} Sok.")
+    if no:
+        parcalar.append(f"No: {no}")
+
+    il_ilce = "/".join([p for p in [ilce, il] if p])
+    if il_ilce:
+        parcalar.append(il_ilce)
+
+    return " ".join(parcalar) if parcalar else "-"
+
+
 def cari_hesaplar_bileseni():
     init_cari_db()
 
     st.markdown(
         """
         <style>
+        * {
+            box-sizing: border-box !important;
+        }
+
+        .stApp {
+            background-color: #f4f6f8;
+            overflow-x: hidden !important;
+        }
+
         .cari-hero-box {
-            background: linear-gradient(135deg, #164e59 0%, #1d6370 100%);
+            background: linear-gradient(135deg, #164e63 0%, #0f766e 100%);
             border-radius: 16px;
             padding: 18px 16px;
             color: #ffffff;
             margin-bottom: 14px;
-            box-shadow: 0 6px 18px rgba(22, 78, 89, 0.22);
+            box-shadow: 0 4px 12px rgba(15, 118, 110, 0.16);
         }
+
+        .cari-hero-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+
         .cari-hero-grid {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 8px;
             text-align: center;
+            margin-top: 12px;
         }
+
         .cari-hero-item {
-            padding: 4px;
+            background: rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 10px;
+            padding: 10px 6px;
+            min-width: 0;
         }
+
         .cari-hero-label {
-            font-size: 13px;
-            color: #d2eaee;
+            font-size: 11px;
+            color: #ccfbf1;
             font-weight: 600;
-            margin-bottom: 4px;
+            margin-bottom: 2px;
         }
+
         .cari-hero-val {
-            font-size: 26px;
+            font-size: 18px;
             font-weight: 800;
             color: #ffffff;
-            line-height: 1.1;
+            line-height: 1.15;
         }
+
+        .cari-header-bar {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 11px 14px;
+            margin: 10px 0 10px 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+        }
+
         .form-sec-title {
             font-size: 13px;
             font-weight: 800;
-            color: #164e59;
-            margin: 10px 0 6px 0;
+            color: #164e63;
+            margin: 8px 0 6px 0;
             letter-spacing: 0.2px;
         }
-        div[data-testid="stForm"] label {
+
+        div[data-testid="stForm"] label,
+        div[data-testid="stExpander"] label {
             white-space: nowrap !important;
             font-size: 12.5px !important;
         }
-        div[data-testid="stForm"] div[data-baseweb="select"] > div {
+
+        div[data-testid="stForm"] div[data-baseweb="select"] > div,
+        div[data-testid="stExpander"] div[data-baseweb="select"] > div {
             min-width: 0 !important;
         }
-        div[data-testid="stForm"] div[data-baseweb="select"] span {
+
+        div[data-testid="stForm"] div[data-baseweb="select"] span,
+        div[data-testid="stExpander"] div[data-baseweb="select"] span {
             white-space: nowrap !important;
-            overflow: visible !important;
-            text-overflow: clip !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
             font-size: 12.5px !important;
         }
+
         .cari-card {
             background: #ffffff;
             border: 1px solid #e2e8f0;
-            border-radius: 14px;
-            padding: 12px 13px;
-            margin-bottom: 10px;
-            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+            border-left: 4px solid #0f766e;
+            border-radius: 12px;
+            padding: 11px 12px;
+            margin-bottom: 6px;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+            min-width: 0;
         }
+
         .badge-musteri {
             display: inline-block;
             background: #278046;
             color: #ffffff;
             font-size: 10px;
             font-weight: 800;
-            padding: 3px 9px;
+            padding: 2px 8px;
             border-radius: 6px;
-            letter-spacing: 0.4px;
-            margin-bottom: 7px;
+            letter-spacing: 0.3px;
+            margin-bottom: 6px;
         }
+
         .badge-tedarikci {
             display: inline-block;
             background: #b5891d;
             color: #ffffff;
             font-size: 10px;
             font-weight: 800;
-            padding: 3px 9px;
+            padding: 2px 8px;
             border-radius: 6px;
-            letter-spacing: 0.4px;
-            margin-bottom: 7px;
+            letter-spacing: 0.3px;
+            margin-bottom: 6px;
         }
+
         .badge-genel {
             display: inline-block;
-            background: #164e59;
+            background: #164e63;
             color: #ffffff;
             font-size: 10px;
             font-weight: 800;
-            padding: 3px 9px;
+            padding: 2px 8px;
             border-radius: 6px;
-            letter-spacing: 0.4px;
-            margin-bottom: 7px;
+            letter-spacing: 0.3px;
+            margin-bottom: 6px;
         }
+
         .cari-title {
-            font-size: 15px;
+            font-size: 14px;
             font-weight: 800;
             color: #0f172a;
             margin-bottom: 3px;
@@ -418,49 +666,234 @@ def cari_hesaplar_bileseni():
             overflow: hidden;
             text-overflow: ellipsis;
         }
+
         .cari-loc {
-            font-size: 12.5px;
+            font-size: 12px;
             color: #475569;
-            margin-bottom: 8px;
+            margin-bottom: 7px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
+
         .bal-alacak {
             display: inline-block;
             background: #e6f4ea;
             color: #1e6e3a;
-            font-size: 12px;
+            font-size: 11px;
             font-weight: 800;
-            padding: 4px 8px;
+            padding: 3px 7px;
             border-radius: 6px;
+            white-space: nowrap;
         }
+
         .bal-borc {
             display: inline-block;
             background: #fce8e6;
             color: #b3261e;
-            font-size: 12px;
+            font-size: 11px;
             font-weight: 800;
-            padding: 4px 8px;
+            padding: 3px 7px;
             border-radius: 6px;
+            white-space: nowrap;
         }
+
         .bal-notr {
             display: inline-block;
             background: #f1f5f9;
             color: #475569;
-            font-size: 12px;
+            font-size: 11px;
             font-weight: 700;
-            padding: 4px 8px;
+            padding: 3px 7px;
             border-radius: 6px;
+            white-space: nowrap;
         }
+
+        .ozet-tablo-wrap {
+            width: 100%;
+            overflow-x: auto;
+            border-radius: 12px;
+            border: 1px solid #e2e8f0;
+            background: #ffffff;
+            margin-top: 6px;
+            margin-bottom: 10px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .ozet-tablo {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+        }
+
+        .ozet-tablo thead tr {
+            background-color: #164e63;
+            color: #ffffff;
+            text-align: left;
+        }
+
+        .ozet-tablo th,
+        .ozet-tablo td {
+            padding: 9px 10px;
+            border-bottom: 1px solid #f1f5f9;
+            white-space: nowrap;
+            color: #1e293b;
+            vertical-align: top;
+        }
+
+        .ozet-tablo th {
+            color: #ffffff;
+        }
+
+        .ozet-tablo tbody tr:nth-child(even) {
+            background-color: #f8fafc;
+        }
+
+        .ozet-tablo tbody tr:hover {
+            background-color: #f0fdfa;
+        }
+
+        .sub-meta {
+            display: block;
+            font-size: 11px;
+            color: #64748b;
+            margin-top: 2px;
+        }
+
+        .num-col {
+            text-align: right !important;
+            font-variant-numeric: tabular-nums;
+        }
+
         div[data-testid="stFormSubmitButton"] > button {
-            background-color: #164e59 !important;
+            background-color: #164e63 !important;
             color: #ffffff !important;
             border: none !important;
             border-radius: 10px !important;
             font-weight: 700 !important;
-            padding: 0.55rem 1rem !important;
+            padding: 0.55rem 0.9rem !important;
         }
+
         div[data-testid="stFormSubmitButton"] > button:hover {
-            background-color: #113d46 !important;
+            background-color: #0f766e !important;
             color: #ffffff !important;
+        }
+
+        @media screen and (max-width: 430px) {
+            html,
+            body,
+            .stApp {
+                overflow-x: hidden !important;
+            }
+
+            .main .block-container {
+                max-width: 100% !important;
+                padding-left: 6px !important;
+                padding-right: 6px !important;
+                padding-top: 10px !important;
+            }
+
+            [data-testid="stHorizontalBlock"] {
+                display: flex !important;
+                flex-direction: row !important;
+                flex-wrap: nowrap !important;
+                gap: 6px !important;
+            }
+
+            [data-testid="stHorizontalBlock"] > div {
+                flex: 1 1 0 !important;
+                min-width: 0 !important;
+            }
+
+            div[data-testid="stTextInput"] input,
+            div[data-baseweb="select"] > div,
+            div[data-baseweb="select"] span,
+            label {
+                font-size: 11px !important;
+            }
+
+            div.stButton > button,
+            div[data-testid="stFormSubmitButton"] > button {
+                width: 100% !important;
+                min-width: 0 !important;
+                font-size: 10px !important;
+                padding: 6px 3px !important;
+                white-space: nowrap !important;
+            }
+
+            .cari-hero-box {
+                padding: 12px 10px !important;
+                border-radius: 14px !important;
+            }
+
+            .cari-hero-grid {
+                gap: 5px !important;
+                margin-top: 8px !important;
+            }
+
+            .cari-hero-item {
+                padding: 7px 4px !important;
+            }
+
+            .cari-hero-label {
+                font-size: 9.5px !important;
+            }
+
+            .cari-hero-val {
+                font-size: 14px !important;
+            }
+
+            .cari-header-bar {
+                padding: 8px 10px !important;
+                font-size: 11.5px !important;
+            }
+
+            .form-sec-title {
+                font-size: 11.5px !important;
+            }
+
+            .cari-card {
+                padding: 8px 9px !important;
+                border-radius: 10px !important;
+            }
+
+            .badge-musteri,
+            .badge-tedarikci,
+            .badge-genel {
+                font-size: 8.5px !important;
+                padding: 2px 6px !important;
+            }
+
+            .cari-title {
+                font-size: 12px !important;
+            }
+
+            .cari-loc {
+                font-size: 10.5px !important;
+                margin-bottom: 5px !important;
+            }
+
+            .bal-alacak,
+            .bal-borc,
+            .bal-notr {
+                font-size: 9.5px !important;
+                padding: 2px 5px !important;
+            }
+
+            .ozet-tablo {
+                min-width: 680px !important;
+                font-size: 10px !important;
+            }
+
+            .ozet-tablo th,
+            .ozet-tablo td {
+                padding: 5px 6px !important;
+            }
+
+            .sub-meta {
+                font-size: 9px !important;
+            }
         }
         </style>
         """,
@@ -475,17 +908,26 @@ def cari_hesaplar_bileseni():
     st.markdown(
         f"""
         <div class="cari-hero-box">
+            <div class="cari-hero-top">
+                <div>
+                    <div style="font-size:16px; font-weight:800;">🏢 Cari Hesap Yönetimi</div>
+                    <div style="font-size:11.5px; color:#ccfbf1; margin-top:2px;">Müşteri, tedarikçi ve bakiye takibi</div>
+                </div>
+                <div style="background:rgba(255,255,255,0.15); padding:6px 10px; border-radius:10px; text-align:center; font-size:12px; font-weight:700;">
+                    {toplam_cari}<br><span style="font-size:10px; font-weight:400;">Cari</span>
+                </div>
+            </div>
             <div class="cari-hero-grid">
                 <div class="cari-hero-item">
-                    <div class="cari-hero-label">Toplam Cari:</div>
+                    <div class="cari-hero-label">Toplam Cari</div>
                     <div class="cari-hero-val">{toplam_cari}</div>
                 </div>
                 <div class="cari-hero-item">
-                    <div class="cari-hero-label">Müşteri:</div>
+                    <div class="cari-hero-label">Müşteri</div>
                     <div class="cari-hero-val">{musteri_sayisi}</div>
                 </div>
                 <div class="cari-hero-item">
-                    <div class="cari-hero-label">Tedarikçi:</div>
+                    <div class="cari-hero-label">Tedarikçi</div>
                     <div class="cari-hero-val">{tedarikci_sayisi}</div>
                 </div>
             </div>
@@ -505,7 +947,7 @@ def cari_hesaplar_bileseni():
 
     otomatik_kod = get_next_cari_kodu()
 
-    expander_label = "✏️ Cari Hesabı Düzenle" if edit_row is not None else "Yeni Cari Hesap Ekle"
+    expander_label = "✏️ Cari Hesabı Düzenle" if edit_row is not None else "➕ Yeni Cari Hesap Ekle"
     with st.expander(expander_label, expanded=True):
         with st.form("cari_kayit_formu", clear_on_submit=(edit_row is None)):
             st.markdown('<div class="form-sec-title">1. Temel Bilgiler</div>', unsafe_allow_html=True)
@@ -529,7 +971,7 @@ def cari_hesaplar_bileseni():
                 ticari_unvan = st.text_input(
                     "Ticari Ünvan *",
                     value=edit_unvan_val,
-                    placeholder="Firma veya kişi adı",
+                    placeholder="",
                 )
             with u1_b:
                 yetkili_kisi = st.text_input(
@@ -537,24 +979,13 @@ def cari_hesaplar_bileseni():
                     value=_normalize_text(edit_row["yetkili_kisi"]) if edit_row is not None else "",
                 )
 
-            st.markdown('<div class="form-sec-title">2. Vergi & İletişim</div>', unsafe_allow_html=True)
-            v1_a, v1_b = st.columns([1, 1], gap="small")
-            with v1_a:
-                vergi_dairesi = st.text_input(
-                    "Vergi Dairesi",
-                    value=_normalize_text(edit_row["vergi_dairesi"]) if edit_row is not None else "",
-                )
-            with v1_b:
-                vergi_no = st.text_input(
-                    "Vergi No / TCKN",
-                    value=_normalize_text(edit_row["vergi_no"]) if edit_row is not None else "",
-                )
-
             i1_a, i1_b = st.columns([1, 1], gap="small")
             with i1_a:
                 telefon = st.text_input(
                     "Telefon",
-                    value=_normalize_text(edit_row["telefon"]) if edit_row is not None else "",
+                    value=_format_telefon(edit_row["telefon"]) if edit_row is not None else "",
+                    max_chars=17,
+                    placeholder="",
                 )
             with i1_b:
                 eposta = st.text_input(
@@ -562,48 +993,78 @@ def cari_hesaplar_bileseni():
                     value=_normalize_text(edit_row["eposta"]) if edit_row is not None else "",
                 )
 
-            st.markdown('<div class="form-sec-title">3. Açık Adres Bilgileri</div>', unsafe_allow_html=True)
-            a1, a2, a3 = st.columns([1.05, 0.95, 1.2], gap="small")
-            with a1:
-                iller = [
-                    "İl Seçiniz",
-                    "İstanbul",
-                    "Ankara",
-                    "İzmir",
-                    "Bursa",
-                    "Antalya",
-                    "Adana",
-                    "Konya",
-                    "Gaziantep",
-                    "Kocaeli",
-                    "Mersin",
-                    "Diğer",
-                ]
-                def_il = _normalize_text(edit_row["il"]) if edit_row is not None else ""
-                il_idx = iller.index(def_il) if def_il in iller else 0
-                il_secim = st.selectbox("İl", iller, index=il_idx)
-                il = "" if il_secim == "İl Seçiniz" else il_secim
-            with a2:
-                ilce = st.text_input(
-                    "İlçe",
-                    value=_normalize_text(edit_row["ilce"]) if edit_row is not None else "",
-                )
-            with a3:
-                mahalle_cadde_val = ""
-                if edit_row is not None:
-                    parts = [
-                        _normalize_text(p)
-                        for p in [edit_row["mahalle"], edit_row["cadde"], edit_row["sokak"], edit_row["kapi_no"]]
+            with st.expander("⚙️ Adres & Vergi Bilgileri (Opsiyonel)", expanded=(edit_row is not None)):
+                s1_a, s1_b = st.columns([1, 1], gap="small")
+                with s1_a:
+                    mahalle = st.text_input(
+                        "Mahalle",
+                        value=_normalize_text(edit_row["mahalle"]) if edit_row is not None else "",
+                    )
+                with s1_b:
+                    cadde = st.text_input(
+                        "Cadde",
+                        value=_normalize_text(edit_row["cadde"]) if edit_row is not None else "",
+                    )
+
+                s2_a, s2_b = st.columns([1.3, 0.7], gap="small")
+                with s2_a:
+                    sokak = st.text_input(
+                        "Sokak",
+                        value=_normalize_text(edit_row["sokak"]) if edit_row is not None else "",
+                    )
+                with s2_b:
+                    kapi_no = st.text_input(
+                        "No",
+                        value=_normalize_text(edit_row["kapi_no"]) if edit_row is not None else "",
+                    )
+
+                s3_a, s3_b = st.columns([1, 1], gap="small")
+                with s3_a:
+                    ilce = st.text_input(
+                        "İlçe",
+                        value=_normalize_text(edit_row["ilce"]) if edit_row is not None else "",
+                    )
+                with s3_b:
+                    iller = [
+                        "İl Seçiniz",
+                        "İstanbul",
+                        "Ankara",
+                        "İzmir",
+                        "Bursa",
+                        "Antalya",
+                        "Adana",
+                        "Konya",
+                        "Gaziantep",
+                        "Kocaeli",
+                        "Mersin",
+                        "Diğer",
                     ]
-                    mahalle_cadde_val = " ".join([p for p in parts if p])
-                mahalle_cadde = st.text_input("Mahalle/Cadde", value=mahalle_cadde_val)
+                    def_il = _normalize_text(edit_row["il"]) if edit_row is not None else ""
+                    il_idx = iller.index(def_il) if def_il in iller else 0
+                    il_secim = st.selectbox("İl", iller, index=il_idx)
+                    il = "" if il_secim == "İl Seçiniz" else il_secim
+
+                s4_a, s4_b = st.columns([1, 1], gap="small")
+                with s4_a:
+                    vergi_dairesi = st.text_input(
+                        "Vergi Dairesi",
+                        value=_normalize_text(edit_row["vergi_dairesi"]) if edit_row is not None else "",
+                    )
+                with s4_b:
+                    vergi_no = st.text_input(
+                        "Vergi No",
+                        value=_sanitize_vergi_no(edit_row["vergi_no"]) if edit_row is not None else "",
+                        max_chars=11,
+                        placeholder="",
+                    )
 
             btn_label = "Değişiklikleri Güncelle" if edit_row is not None else "Cari Hesabı Kaydet"
             submitted = st.form_submit_button(btn_label, use_container_width=True)
 
             if submitted:
-                if not _normalize_text(ticari_unvan):
-                    st.error("Lütfen Ticari Ünvan alanını doldurun.")
+                valid, err = _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi)
+                if not valid:
+                    st.error(err)
                 else:
                     if edit_row is not None:
                         ok, msg = update_cari(
@@ -618,10 +1079,10 @@ def cari_hesaplar_bileseni():
                             eposta,
                             il,
                             ilce,
-                            mahalle_cadde,
-                            "",
-                            "",
-                            "",
+                            mahalle,
+                            cadde,
+                            sokak,
+                            kapi_no,
                         )
                         if ok:
                             st.session_state.edit_cari_id = None
@@ -641,10 +1102,10 @@ def cari_hesaplar_bileseni():
                             eposta,
                             il,
                             ilce,
-                            mahalle_cadde,
-                            "",
-                            "",
-                            "",
+                            mahalle,
+                            cadde,
+                            sokak,
+                            kapi_no,
                         )
                         if ok:
                             st.success(msg)
@@ -657,18 +1118,33 @@ def cari_hesaplar_bileseni():
                 st.session_state.edit_cari_id = None
                 st.rerun()
 
-    st.markdown("**Kayıtlı Cariler**")
-    s_col1, s_col2 = st.columns([2.1, 1], gap="small")
-    with s_col1:
-        arama = st.text_input(
-            "Cari Ara",
-            placeholder="Ünvan, cari kodu, telefon, il veya ilçe...",
-            label_visibility="collapsed",
-        )
-    with s_col2:
+    st.markdown(
+        """
+        <div class="cari-header-bar">
+            <span style="font-weight:700; color:#0f172a;">📋 Kayıtlı Cariler</span>
+            <span style="font-size:11.5px; font-weight:700; color:#0284c7;">Görünüm Seçilebilir</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    arama = st.text_input(
+        "Cari Ara",
+        placeholder="",
+        label_visibility="collapsed",
+    )
+
+    f_col1, f_col2 = st.columns(2, gap="small")
+    with f_col1:
         grup_filtre = st.selectbox(
             "Grup Filtresi",
             ["Tümü", "MÜŞTERİ", "TEDARİKÇİ", "GENEL"],
+            label_visibility="collapsed",
+        )
+    with f_col2:
+        gorunum_turu = st.selectbox(
+            "Görünüm Türü",
+            ["Mobil Kartlar", "Özet Tablo"],
             label_visibility="collapsed",
         )
 
@@ -682,14 +1158,21 @@ def cari_hesaplar_bileseni():
                 filtered_df["ticari_unvan"].fillna("").str.lower().str.contains(q)
                 | filtered_df["cari_kodu"].fillna("").str.lower().str.contains(q)
                 | filtered_df["telefon"].fillna("").str.lower().str.contains(q)
+                | filtered_df["yetkili_kisi"].fillna("").str.lower().str.contains(q)
+                | filtered_df["eposta"].fillna("").str.lower().str.contains(q)
                 | filtered_df["il"].fillna("").str.lower().str.contains(q)
                 | filtered_df["ilce"].fillna("").str.lower().str.contains(q)
+                | filtered_df["mahalle"].fillna("").str.lower().str.contains(q)
+                | filtered_df["cadde"].fillna("").str.lower().str.contains(q)
+                | filtered_df["sokak"].fillna("").str.lower().str.contains(q)
             )
             filtered_df = filtered_df[mask]
 
+    st.caption(f"Gösterilen kayıt: {len(filtered_df)} / {len(df)}")
+
     if filtered_df.empty:
         st.info("Kayıtlı cari hesap bulunamadı. Yukarıdaki formdan yeni cari ekleyebilirsiniz.")
-    else:
+    elif gorunum_turu == "Mobil Kartlar":
         rows = list(filtered_df.iterrows())
         for i in range(0, len(rows), 2):
             cols = st.columns(2, gap="small")
@@ -725,9 +1208,9 @@ def cari_hesaplar_bileseni():
                         st.markdown(
                             f"""
                             <div class="cari-card">
-                                <span class="{badge_cls}">{grp}</span>
-                                <div class="cari-title" title="{unvan_goster}">{unvan_goster}</div>
-                                <div class="cari-loc">📍 {konum}</div>
+                                <span class="{badge_cls}">{html.escape(grp)}</span>
+                                <div class="cari-title" title="{html.escape(unvan_goster)}">{html.escape(unvan_goster)}</div>
+                                <div class="cari-loc">📍 {html.escape(konum)}</div>
                                 {bal_html}
                             </div>
                             """,
@@ -742,11 +1225,95 @@ def cari_hesaplar_bileseni():
                             if st.button("🗑️", key=f"del_c_{r['id']}", help="Sil", use_container_width=True):
                                 delete_cari(int(r["id"]))
                                 st.rerun()
+    else:
+        satirlar_html = []
+        secenekler = {}
+        for _, r in filtered_df.iterrows():
+            grp = _normalize_text(r["grubu"]).upper() or "GENEL"
+            kod_goster = _normalize_text(r.get("cari_kodu")) or "-"
+            unvan_goster = (
+                _normalize_text(r.get("ticari_unvan"))
+                or _normalize_text(r.get("unvan"))
+                or "İsimsiz Cari"
+            )
+            yetkili_goster = _normalize_text(r.get("yetkili_kisi")) or "-"
+            tel_goster = _normalize_text(r.get("telefon")) or "-"
+            eposta_goster = _normalize_text(r.get("eposta")) or "-"
+            vd_goster = _normalize_text(r.get("vergi_dairesi")) or "-"
+            vno_goster = _normalize_text(r.get("vergi_no")) or "-"
+            adres_goster = _format_acik_adres(r)
+
+            bakiye = float(r["bakiye"] or 0.0)
+            if bakiye > 0:
+                bakiye_metin = f"{format_tl(bakiye)} A"
+            elif bakiye < 0:
+                bakiye_metin = f"{format_tl(bakiye)} B"
+            else:
+                bakiye_metin = "₺ 0,00"
+
+            iletisim_parcalar = []
+            if tel_goster != "-":
+                iletisim_parcalar.append(f"📞 {html.escape(tel_goster)}")
+            if eposta_goster != "-":
+                iletisim_parcalar.append(f"✉️ {html.escape(eposta_goster)}")
+            iletisim_html = '<span class="sub-meta">'.join(iletisim_parcalar) if iletisim_parcalar else "-"
+
+            vergi_satiri = (
+                f"{html.escape(vd_goster)} / {html.escape(vno_goster)}"
+                if (vd_goster != "-" or vno_goster != "-")
+                else "-"
+            )
+
+            satirlar_html.append(
+                f"<tr>"
+                f"<td><strong>{html.escape(unvan_goster)}</strong><span class=\"sub-meta\">{html.escape(kod_goster)} • {html.escape(grp)}</span></td>"
+                f"<td>{html.escape(yetkili_goster)}</td>"
+                f"<td>{iletisim_html}</td>"
+                f"<td class=\"num-col\"><strong>{html.escape(bakiye_metin)}</strong></td>"
+                f"<td>{vergi_satiri}</td>"
+                f"<td>{html.escape(adres_goster)}</td>"
+                f"</tr>"
+            )
+            secenekler[f"{kod_goster} - {unvan_goster}"] = int(r["id"])
+
+        st.markdown(
+            f"""
+            <div class="ozet-tablo-wrap">
+                <table class="ozet-tablo">
+                    <thead>
+                        <tr>
+                            <th>Cari / Kod</th>
+                            <th>Yetkili</th>
+                            <th>İletişim</th>
+                            <th class="num-col">Bakiye</th>
+                            <th>Vergi</th>
+                            <th>Adres</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {''.join(satirlar_html)}
+                    </tbody>
+                </table>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        secilen_etiket = st.selectbox(
+            "Düzenlemek için cari seçin",
+            ["— Cari Hesap Seçin —"] + list(secenekler.keys()),
+        )
+        if secilen_etiket != "— Cari Hesap Seçin —":
+            if st.button("📌 Seçili Cariyi Forma Aktar", use_container_width=True):
+                st.session_state.edit_cari_id = secenekler[secilen_etiket]
+                st.rerun()
+
+    _canli_tel_ve_vno_aktif_et()
 
 
 musteri_carileri_bileseni = cari_hesaplar_bileseni
 
 
 if __name__ == "__main__":
-    st.set_page_config(page_title="Cari Hesaplar", layout="centered")
+    st.set_page_config(page_title="Cari Hesaplar", layout="wide", initial_sidebar_state="collapsed")
     musteri_carileri_bileseni()
