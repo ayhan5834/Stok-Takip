@@ -882,7 +882,7 @@ def cari_hesaplar_bileseni():
             }
 
             .ozet-tablo {
-                min-width: 680px !important;
+                min-width: 640px !important;
                 font-size: 10px !important;
             }
 
@@ -956,7 +956,7 @@ def cari_hesaplar_bileseni():
                 default_kod = _normalize_text(edit_row["cari_kodu"]) if edit_row is not None else otomatik_kod
                 st.text_input("Cari Kodu", value=default_kod or otomatik_kod, disabled=True)
             with t1_b:
-                gruplar = ["MÜŞTERİ", "TEDARİKÇİ", "GENEL"]
+                gruplar = ["GENEL", "MÜŞTERİ", "TEDARİKÇİ"]
                 edit_grp = _normalize_text(edit_row["grubu"]).upper() if edit_row is not None else ""
                 def_grp_idx = gruplar.index(edit_grp) if edit_grp in gruplar else 0
                 grubu = st.selectbox("Grubu", gruplar, index=def_grp_idx)
@@ -1251,26 +1251,20 @@ def cari_hesaplar_bileseni():
             else:
                 bakiye_metin = "₺ 0,00"
 
-            iletisim_parcalar = []
+            iletisim_satirlari = [html.escape(yetkili_goster)]
             if tel_goster != "-":
-                iletisim_parcalar.append(f"📞 {html.escape(tel_goster)}")
+                iletisim_satirlari.append(f"📞 {html.escape(tel_goster)}")
             if eposta_goster != "-":
-                iletisim_parcalar.append(f"✉️ {html.escape(eposta_goster)}")
-            iletisim_html = '<span class="sub-meta">'.join(iletisim_parcalar) if iletisim_parcalar else "-"
+                iletisim_satirlari.append(f"✉️ {html.escape(eposta_goster)}")
 
-            vergi_satiri = (
-                f"{html.escape(vd_goster)} / {html.escape(vno_goster)}"
-                if (vd_goster != "-" or vno_goster != "-")
-                else "-"
-            )
+            vergi_satiri = f"{html.escape(vd_goster)} / {html.escape(vno_goster)}" if (vd_goster != "-" or vno_goster != "-") else "-"
 
             satirlar_html.append(
                 f"<tr>"
                 f"<td><strong>{html.escape(unvan_goster)}</strong><span class=\"sub-meta\">{html.escape(kod_goster)} • {html.escape(grp)}</span></td>"
-                f"<td>{html.escape(yetkili_goster)}</td>"
-                f"<td>{iletisim_html}</td>"
-                f"<td class=\"num-col\"><strong>{html.escape(bakiye_metin)}</strong></td>"
+                f"<td>{'<span class=\"sub-meta\">'.join(iletisim_satirlari)}</td>"
                 f"<td>{vergi_satiri}</td>"
+                f"<td class=\"num-col\"><strong>{html.escape(bakiye_metin)}</strong></td>"
                 f"<td>{html.escape(adres_goster)}</td>"
                 f"</tr>"
             )
@@ -1283,10 +1277,9 @@ def cari_hesaplar_bileseni():
                     <thead>
                         <tr>
                             <th>Cari / Kod</th>
-                            <th>Yetkili</th>
-                            <th>İletişim</th>
+                            <th>Yetkili & İletişim</th>
+                            <th>Vergi Dairesi / No</th>
                             <th class="num-col">Bakiye</th>
-                            <th>Vergi</th>
                             <th>Adres</th>
                         </tr>
                     </thead>
