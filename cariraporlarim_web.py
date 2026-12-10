@@ -986,8 +986,15 @@ def cari_raporlarim_bileseni():
                     f"<span class='detail-value'>{html.escape(_tarih_tr(f_item['son_vade']))}</span>"
                     f"</div>"
                 )
+            # Mevcut satır:
+# col_kart, col_ikon = st.columns([1, 0.14])
 
-            col_kart, col_ikon = st.columns([1, 0.14])
+# Güncel satır (Ortalamak için):
+            col_kart, col_ikon = st.columns([1, 0.14], vertical_alignment="center")
+
+
+
+            
             with col_kart:
                 kart_html = (
                     f"<div class='cr-card-marker'></div>"
