@@ -1027,11 +1027,11 @@ def cari_raporlarim_bileseni():
                 st.markdown(kart_html, unsafe_allow_html=True)
 
     # --- ESKİ BLOĞU SİLİP BUNU YAPIŞTIR ---
-          with col_ikon:
-              ikon = "▲" if ekstre_acik else "▼"
-              if st.button(ikon, key=f"cr_eks_btn_{fk}_{idx_f}", use_container_width=True):
-                  st.session_state.cr_acik_cari = None if ekstre_acik else fk
-                  st.rerun()
+            with col_ikon:
+                 ikon = "▲" if ekstre_acik else "▼"
+                 if st.button(ikon, key=f"cr_eks_btn_{fk}_{idx_f}", use_container_width=True):
+                     st.session_state.cr_acik_cari = None if ekstre_acik else fk
+                     st.rerun()
     # ---------------------------------------
 
     
