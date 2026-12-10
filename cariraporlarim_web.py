@@ -990,7 +990,7 @@ def cari_raporlarim_bileseni():
 # col_kart, col_ikon = st.columns([1, 0.14])
 
 # Güncel satır (Ortalamak için):
-            col_kart, col_ikon = st.columns([1, 0.14], vertical_alignment="center")
+            col_kart, col_ikon = st.columns([1, 0.14], vertical_alignment="top")
 
 
 
@@ -1024,7 +1024,7 @@ def cari_raporlarim_bileseni():
                 )
                 st.markdown(kart_html, unsafe_allow_html=True)
                     # 5. fotoğraftaki kart çizdirme satırının hemen altı:
-                st.markdown(kart_html, unsafe_allow_html=True)
+                
 
     # --- ESKİ BLOĞU SİLİP BUNU YAPIŞTIR ---
             with col_ikon:
