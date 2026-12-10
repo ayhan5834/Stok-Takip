@@ -1023,12 +1023,21 @@ def cari_raporlarim_bileseni():
                     f"{ekstre_html}"
                 )
                 st.markdown(kart_html, unsafe_allow_html=True)
+                    # 5. fotoğraftaki kart çizdirme satırının hemen altı:
+                st.markdown(kart_html, unsafe_allow_html=True)
 
-            with col_ikon:
-                ikon = "▲" if ekstre_acik else "›"
-                if st.button(ikon, key=f"cr_eks_btn_{fk}_{idx_f}"):
-                    st.session_state.cr_acik_cari = None if ekstre_acik else fk
-                    st.rerun()
+    # --- ESKİ BLOĞU SİLİP BUNU YAPIŞTIR ---
+          with col_ikon:
+              ikon = "▲" if ekstre_acik else "▼"
+              if st.button(ikon, key=f"cr_eks_btn_{fk}_{idx_f}", use_container_width=True):
+                  st.session_state.cr_acik_cari = None if ekstre_acik else fk
+                  st.rerun()
+    # ---------------------------------------
+
+    
+
+
+        
 
             if ekstre_acik:
                 tum_sirali_ters = list(reversed(f_item["gorunen_hareketler"]))
