@@ -825,22 +825,10 @@ def _ana_menu_gorunumu():
 
 
 def _modul_ekran_gorunumu(secili_ekran: str, moduller: dict[str, object], cache_bust: int):
-    baslik = EKRAN_BASLIKLARI.get(secili_ekran, secili_ekran)
-    st.markdown("<div style='margin-top:0.65rem;'></div>", unsafe_allow_html=True)
-    ust_col1, ust_col2 = st.columns([1.2, 2.8])
-    with ust_col1:
-        if st.button("⬅️ Ana Menü", key="btn_ana_menu_don", type="primary"):
-            _ana_menuye_don()
-            st.rerun()
-    with ust_col2:
-        st.markdown(
-            f'<div class="aktif-ekran-rozet">{html.escape(baslik)}</div>',
-            unsafe_allow_html=True,
-        )
+    st.markdown("<div style='margin-top:0.5rem;'></div>", unsafe_allow_html=True)
 
     with st.container(border=True):
         ekran_icerigi_goster(secili_ekran, moduller, cache_bust)
-
 
 def main():
     mobil_stil_uygula()
