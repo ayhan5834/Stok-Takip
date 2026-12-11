@@ -78,7 +78,7 @@ EKRAN_BASLIKLARI: dict[str, str] = {
     "Yıl Sonu Raporu": "Yıl Sonu Raporu",
     "Kasa Durumu": "Kasa Durumu",
     "Finansal Durum": "Finansal Durum",
-    "Gider Yonetimi": "Gider Yönetimi",
+    "Gider Yönetimi": "Gider Yönetimi",
 }
 
 TUM_EKRANLAR: list[str] = list(EKRAN_BASLIKLARI.keys())
@@ -389,10 +389,23 @@ def _alt_logoyu_gizle_js():
             function gizle() {
                 try {
                     const doc = window.parent && window.parent.document ? window.parent.document : document;
-                    doc.querySelectorAll('footer, [data-testid="stFooter"], [class*="viewerBadge"], [class*="stDeployButton"]').forEach(el => {
+                    const seciciler = [
+                        'header[data-testid="stHeader"]',
+                        '[data-testid="stToolbar"]',
+                        '[data-testid="stDecoration"]',
+                        '[data-testid="stStatusWidget"]',
+                        '[data-testid="manage-app-button"]',
+                        'footer',
+                        '[data-testid="stFooter"]',
+                        '[class*="viewerBadge"]',
+                        '[class*="stDeployButton"]'
+                    ];
+                    doc.querySelectorAll(seciciler.join(',')).forEach(el => {
                         el.style.setProperty('display', 'none', 'important');
                         el.style.setProperty('visibility', 'hidden', 'important');
                         el.style.setProperty('height', '0', 'important');
+                        el.style.setProperty('min-height', '0', 'important');
+                        el.style.setProperty('max-height', '0', 'important');
                     });
                     doc.querySelectorAll('a[href*="streamlit.io"], a[href*="streamlit.app"]').forEach(a => {
                         if (!a.closest('.gib-menu-item') && !a.closest('.gib-bottom-nav')) {
@@ -403,8 +416,8 @@ def _alt_logoyu_gizle_js():
                 } catch (e) {}
             }
             gizle();
-            setTimeout(gizle, 300);
-            setTimeout(gizle, 1000);
+            setTimeout(gizle, 250);
+            setTimeout(gizle, 900);
         })();
         </script>
         """,
@@ -417,12 +430,17 @@ def mobil_stil_uygula():
     st.markdown(
         """
         <style>
+        header[data-testid="stHeader"],
+        [data-testid="stToolbar"],
+        [data-testid="stDecoration"],
+        [data-testid="stStatusWidget"],
+        [data-testid="manage-app-button"],
         #MainMenu,
         footer,
         footer[data-testid="stFooter"],
         div[data-testid="stFooter"],
         [class*="viewerBadge"],
-        [data-testid="stDeployButton"] {
+        [class*="stDeployButton"] {
             display: none !important;
             visibility: hidden !important;
             height: 0 !important;
@@ -431,7 +449,6 @@ def mobil_stil_uygula():
             overflow: hidden !important;
             pointer-events: none !important;
         }
-        header[data-testid="stHeader"] {background: transparent;}
         .stApp {
             background-color: #F2F5F8;
             color: #0f172a;
@@ -829,6 +846,7 @@ def _modul_ekran_gorunumu(secili_ekran: str, moduller: dict[str, object], cache_
 
     with st.container(border=True):
         ekran_icerigi_goster(secili_ekran, moduller, cache_bust)
+
 
 def main():
     mobil_stil_uygula()
