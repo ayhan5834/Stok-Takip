@@ -8,7 +8,6 @@ import io
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
-import pandas as pd
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -352,7 +351,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
         c_acik = _kolon_bul(cols, ("aciklama",))
         c_vade = _kolon_bul(cols, ("vade_tarihi",))
 
-        for idx, r in enumerate(conn.execute('SELECT rowid AS rid, * FROM "cari_hareketler"').fetchall(), start=1):
+        for _, r in enumerate(conn.execute('SELECT rowid AS rid, * FROM "cari_hareketler"').fetchall(), start=1):
             d = dict(r)
             unvan = str(d.get(c_unvan) or "").strip() if c_unvan else ""
             if not unvan:
@@ -381,7 +380,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                     "kayitli_etki": None,
                     "aciklama": str(d.get(c_acik) or "").strip() if c_acik else "",
                     "vade": _tarih_obj(d.get(c_vade)) if c_vade else None,
-                    "sira": int(_safe_float(d.get("rid"), idx)),
+                    "sira": int(_safe_float(d.get("rid"), 0)),
                     "kalemler": [],
                 }
             )
@@ -413,7 +412,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
             kcols = _kolonlar(conn, kalem_tablo)
             kalem_fk = varsayilan_fk if varsayilan_fk in kcols else _kolon_bul(kcols, ("belge_id", "fatura_id"))
 
-        for idx, r in enumerate(conn.execute(f'SELECT rowid AS rid, * FROM "{tablo}"').fetchall(), start=1):
+        for _, r in enumerate(conn.execute(f'SELECT rowid AS rid, * FROM "{tablo}"').fetchall(), start=1):
             d = dict(r)
             unvan = str(d.get(c_unvan) or "").strip() if c_unvan else ""
             if not unvan:
@@ -429,11 +428,12 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
             tur = str(d.get(c_tip) or varsayilan_tur).strip() if c_tip else varsayilan_tur
 
             kalem_ozet: list[str] = []
-            if kalem_var and kalem_fk and d.get("id") is not None:
+            ana_kayit_id = d.get("id") if d.get("id") is not None else d.get("rid")
+            if kalem_var and kalem_fk and ana_kayit_id is not None:
                 try:
                     for krow in conn.execute(
                         f'SELECT * FROM "{kalem_tablo}" WHERE "{kalem_fk}" = ?',
-                        (d.get("id"),),
+                        (ana_kayit_id,),
                     ).fetchall():
                         kalem_ozet.append(_kalem_fiyat_ve_metin(dict(krow)))
                 except sqlite3.Error:
@@ -456,7 +456,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                     "kayitli_etki": None,
                     "aciklama": str(d.get(c_acik) or "").strip() if c_acik else "",
                     "vade": _tarih_obj(d.get(c_vade)) if c_vade else None,
-                    "sira": int(_safe_float(d.get("rid"), idx)) + 100000,
+                    "sira": int(_safe_float(d.get("rid"), 0)) + 100000,
                     "kalemler": kalem_ozet,
                 }
             )
@@ -470,14 +470,13 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
         c_fis = _kolon_bul(cols, ("makbuz_no", "fis_no", "belge_no"))
         c_yontem = _kolon_bul(cols, ("odeme_yontemi", "islem_turu"))
         c_tutar = _kolon_bul(cols, ("tutar",))
-        c_etki = _kolon_bul(cols, ("bakiye_etkisi",))
         c_acik = _kolon_bul(cols, ("aciklama",))
         c_vade = _kolon_bul(cols, ("vade_tarihi",))
 
         if not c_tutar:
             continue
 
-        for idx, r in enumerate(conn.execute(f'SELECT rowid AS rid, * FROM "{tablo}"').fetchall(), start=1):
+        for _, r in enumerate(conn.execute(f'SELECT rowid AS rid, * FROM "{tablo}"').fetchall(), start=1):
             d = dict(r)
             unvan = str(d.get(c_unvan) or "").strip() if c_unvan else ""
             if not unvan:
@@ -490,7 +489,6 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                 continue
 
             tutar = abs(_safe_float(d.get(c_tutar), 0.0))
-            etki_val = _safe_float(d.get(c_etki), 0.0) if c_etki else 0.0
             yontem = str(d.get(c_yontem) or "").strip() if c_yontem else ""
             acik = str(d.get(c_acik) or "").strip() if c_acik else ""
             acik_birlesik = f"{yontem} | {acik}" if (yontem and acik) else (yontem or acik)
@@ -512,7 +510,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                     "kayitli_etki": None,
                     "aciklama": acik_birlesik,
                     "vade": _tarih_obj(d.get(c_vade)) if c_vade else None,
-                    "sira": int(_safe_float(d.get("rid"), idx)) + 200000,
+                    "sira": int(_safe_float(d.get("rid"), 0)) + 200000,
                     "kalemler": [],
                 }
             )
@@ -528,7 +526,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
         c_acik = _kolon_bul(cols, ("aciklama",))
 
         if c_tutar:
-            for idx, r in enumerate(conn.execute(f'SELECT rowid AS rid, * FROM "kasa_hareketleri"').fetchall(), start=1):
+            for r in conn.execute('SELECT rowid AS rid, * FROM "kasa_hareketleri"').fetchall():
                 d = dict(r)
                 unvan = str(d.get(c_unvan) or "").strip() if c_unvan else ""
                 if not unvan:
@@ -564,7 +562,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                         "kayitli_etki": None,
                         "aciklama": " | ".join(acik_parca),
                         "vade": None,
-                        "sira": int(_safe_float(d.get("rid"), idx)) + 300000,
+                        "sira": int(_safe_float(d.get("rid"), 0)) + 300000,
                         "kalemler": [],
                     }
                 )
@@ -658,6 +656,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                 "tarih": _tarih_tr(h["tarih"]),
                 "tarih_obj": h["tarih"],
                 "tur": h["tur"],
+                "kaynak": h["kaynak"],
                 "belge_no": h["fis_no"],
                 "aciklama": h["aciklama"],
                 "vade": _tarih_tr(h["vade"]),
@@ -683,63 +682,226 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
 
 def _inject_styles():
     st.markdown(
-        "<style>"
-        ".cr-kpi-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.5rem; margin: 0.45rem 0 0.85rem 0; }"
-        ".cr-kpi { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 0.68rem 0.55rem; text-align: center; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04); min-width: 0; }"
-        ".cr-kpi-lbl { font-size: 0.64rem; font-weight: 700; color: #64748b; margin-bottom: 0.2rem; }"
-        ".cr-kpi-val { font-size: 0.8rem; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }"
-        ".cr-borc { color: #dc2626; }"
-        ".cr-alacak { color: #16a34a; }"
-        ".cr-net { color: #1e293b; }"
-        ".cr-card-box { background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 14px 16px 14px 16px; margin-bottom: 10px; box-shadow: 0 2px 6px rgba(0,0,0,0.04); font-family: sans-serif; }"
-        ".cr-top-bar { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px; }"
-        ".cr-title-group { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex: 1; min-width: 0; padding-top: 4px; }"
-        ".row-between { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }"
-        ".row-between:last-child { margin-bottom: 0; }"
-        ".cr-sub-divider-row { padding-bottom: 10px; border-bottom: 1px solid #e5e7eb; }"
-        ".title-text { font-size: 14.5px; font-weight: 700; color: #111827; word-break: break-word; line-height: 1.25; min-width: 0; }"
-        ".balance-text { font-size: 14.5px; font-weight: 700; color: #111827; white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; line-height: 1.25; }"
-        ".sub-left { font-size: 13px; color: #6b7280; }"
-        ".sub-right { font-size: 13px; font-weight: 700; color: #16a34a; white-space: nowrap; }"
-        ".sub-right-borc { font-size: 13px; font-weight: 700; color: #dc2626; white-space: nowrap; }"
-        ".sub-right-notr { font-size: 13px; font-weight: 700; color: #374151; white-space: nowrap; }"
-        ".detail-label { font-size: 14px; color: #374151; }"
-        ".detail-value { font-size: 14px; font-weight: 700; color: #111827; text-align: right; word-break: break-word; }"
-        ".ekstre-box { background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 12px; padding: 14px; margin-top: 12px; }"
-        ".ekstre-title { font-size: 13px; font-weight: 700; color: #111827; margin-bottom: 12px; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }"
-        ".summary-grid { display: flex; justify-content: space-between; text-align: center; gap: 6px; }"
-        ".summary-item { flex: 1; min-width: 0; }"
-        ".summary-label { font-size: 10px; color: #6b7280; margin-bottom: 4px; }"
-        ".val-borc { font-size: 13px; font-weight: 700; color: #dc2626; }"
-        ".val-alacak { font-size: 13px; font-weight: 700; color: #16a34a; }"
-        ".val-net { font-size: 13px; font-weight: 700; color: #111827; }"
-        ".cr-eks-row { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 8px 10px; margin-top: 8px; }"
-        ".cr-kalem-tag { font-size: 9.5px; color: #334155; background: #f1f5f9; border-radius: 6px; padding: 3px 7px; margin-top: 4px; word-break: break-word; }"
-        ".cr-aciklama { font-size: 0.72rem; color: #64748b; margin-bottom: 6px; word-break: break-word; }"
-        "div[data-testid=\"stButton\"] > button { color: #111827 !important; background-color: #ffffff !important; border: 1px solid #d1d5db !important; border-radius: 10px !important; font-weight: 700 !important; min-height: 36px !important; padding: 0 10px !important; opacity: 1 !important; }"
-        "div[data-testid=\"stButton\"] > button p, div[data-testid=\"stButton\"] > button span { color: #111827 !important; font-size: 13px !important; font-weight: 700 !important; opacity: 1 !important; }"
-        "div[data-testid=\"stHorizontalBlock\"]:has(.cr-card-marker) { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important; gap: 0 !important; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 14px 14px 14px 16px; margin-bottom: 10px; box-shadow: 0 2px 6px rgba(0,0,0,0.04); }"
-        "div[data-testid=\"stHorizontalBlock\"]:has(.cr-card-marker) > div:first-child { flex: 1 1 auto !important; min-width: 0 !important; padding-right: 8px !important; }"
-        "div[data-testid=\"stHorizontalBlock\"]:has(.cr-card-marker) > div:last-child { flex: 0 0 32px !important; width: 32px !important; min-width: 32px !important; max-width: 32px !important; }"
-        "div[data-testid=\"stHorizontalBlock\"]:has(.cr-card-marker) div[data-testid=\"stButton\"] > button { width: 32px !important; height: 32px !important; min-width: 32px !important; max-width: 32px !important; min-height: 32px !important; max-height: 32px !important; padding: 0 !important; border-radius: 8px !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; }"
-        "div[data-testid=\"stHorizontalBlock\"]:has(.cr-card-marker) div[data-testid=\"stButton\"] > button p, div[data-testid=\"stHorizontalBlock\"]:has(.cr-card-marker) div[data-testid=\"stButton\"] > button span { font-size: 14px !important; line-height: 1 !important; margin: 0 !important; }"
-        "@media screen and (max-width: 480px) {"
-        ".main .block-container { padding-left: 6px !important; padding-right: 6px !important; padding-bottom: 5.5rem !important; }"
-        "[data-testid=\"stHorizontalBlock\"]:not(:has(.cr-card-marker)) { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; gap: 6px !important; width: 100% !important; }"
-        "[data-testid=\"stHorizontalBlock\"]:not(:has(.cr-card-marker)) > div { flex: 1 1 0 !important; min-width: 0 !important; }"
-        ".cr-kpi-lbl { font-size: 0.58rem; }"
-        ".cr-kpi-val { font-size: 0.68rem; }"
-        ".title-text, .balance-text { font-size: 13px; }"
-        ".detail-label, .detail-value, .sub-left, .sub-right, .sub-right-borc, .sub-right-notr { font-size: 12px; }"
-        "}"
-        "</style>",
+        """
+        <style>
+        .cr-kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+            margin: 8px 0 12px 0;
+        }
+        .cr-kpi {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 10px 8px;
+            text-align: center;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+        }
+        .cr-kpi-lbl {
+            font-size: 11px;
+            font-weight: 700;
+            color: #64748b;
+            margin-bottom: 3px;
+        }
+        .cr-kpi-val {
+            font-size: 13px;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .cr-borc { color: #dc2626; }
+        .cr-alacak { color: #16a34a; }
+        .cr-net { color: #0f172a; }
+
+        details.cr-html-card {
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 16px;
+            padding: 16px 18px;
+            margin-bottom: 12px;
+            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+        }
+        details.cr-html-card > summary {
+            list-style: none;
+            cursor: pointer;
+            outline: none;
+        }
+        details.cr-html-card > summary::-webkit-details-marker {
+            display: none;
+        }
+        .cr-top-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 10px;
+        }
+        .cr-unvan {
+            font-size: 16px;
+            font-weight: 800;
+            color: #0f172a;
+            line-height: 1.25;
+        }
+        .cr-sag-grup {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+        .cr-bakiye {
+            font-size: 15px;
+            font-weight: 800;
+            color: #0f172a;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .cr-ok-kutu {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            border: 1px solid #cbd5e1;
+            background: #ffffff;
+            color: #475569;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 17px;
+            font-weight: 700;
+            line-height: 1;
+            transition: all 0.15s ease;
+        }
+        details.cr-html-card[open] > summary .cr-ok-kutu {
+            transform: rotate(90deg);
+            background: #f1f5f9;
+            color: #0f172a;
+        }
+        .cr-sub-satir {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            font-size: 13px;
+            padding-bottom: 12px;
+            margin-bottom: 14px;
+            border-bottom: 1px solid #cbd5e1;
+        }
+        .cr-tarih {
+            color: #64748b;
+            font-weight: 500;
+        }
+        .cr-yon-alacak {
+            color: #16a34a;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .cr-yon-borc {
+            color: #dc2626;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .cr-yon-notr {
+            color: #334155;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .cr-kv {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 14px;
+            font-size: 14px;
+            margin-bottom: 10px;
+        }
+        .cr-kv:last-child {
+            margin-bottom: 0;
+        }
+        .cr-lbl {
+            color: #374151;
+            font-weight: 500;
+        }
+        .cr-val {
+            color: #0f172a;
+            font-weight: 700;
+            text-align: right;
+            word-break: break-word;
+        }
+
+        .cr-ekstre-icerik {
+            margin-top: 14px;
+            padding-top: 14px;
+            border-top: 1px solid #cbd5e1;
+        }
+        .cr-ekstre-ozet {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 12px;
+            margin-bottom: 10px;
+        }
+        .cr-ekstre-baslik {
+            font-size: 13px;
+            font-weight: 800;
+            color: #0f172a;
+            margin-bottom: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .cr-ekstre-3 {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+            text-align: center;
+        }
+        .cr-ekstre-lbl {
+            font-size: 11.5px;
+            color: #64748b;
+            margin-bottom: 3px;
+        }
+        .cr-ekstre-val {
+            font-size: 13.5px;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+        }
+        .cr-hareket-satir {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 10px;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-left: 4px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 7px;
+        }
+        .cr-hs-borc { border-left-color: #dc2626; }
+        .cr-hs-dusulen { border-left-color: #16a34a; }
+        .cr-hs-sol { min-width: 0; flex: 1; }
+        .cr-hs-baslik { font-size: 12.5px; font-weight: 800; color: #0f172a; }
+        .cr-hs-belge { color: #0f766e; font-weight: 700; }
+        .cr-hs-alt { font-size: 11px; color: #64748b; margin-top: 3px; }
+        .cr-hs-kalem {
+            font-size: 11px;
+            color: #334155;
+            background: #f1f5f9;
+            border-radius: 6px;
+            padding: 4px 8px;
+            margin-top: 5px;
+        }
+        .cr-hs-sag { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .cr-hs-tutar-borc { font-size: 12.5px; font-weight: 800; color: #dc2626; }
+        .cr-hs-tutar-dusulen { font-size: 12.5px; font-weight: 800; color: #16a34a; }
+        .cr-hs-kalan { font-size: 11px; font-weight: 700; color: #334155; margin-top: 3px; }
+        </style>
+        """,
         unsafe_allow_html=True,
     )
 
 
 def _hareket_turu_sinifi(tur_str: str, kaynak_str: str = "") -> str:
     tur_cf = str(tur_str or "").casefold()
-    kaynak = str(kaynak_str or "")
+    kaynak = str(kaynak_str or "").casefold()
     if kaynak in ("tahsilatlar", "odemeler", "kasa_hareketleri") or any(
         k in tur_cf for k in ("kasa", "tahsilat", "ödeme", "odeme")
     ):
@@ -750,10 +912,6 @@ def _hareket_turu_sinifi(tur_str: str, kaynak_str: str = "") -> str:
 def cari_raporlarim_bileseni():
     _inject_styles()
 
-    if "cr_acik_cari" not in st.session_state:
-        st.session_state.cr_acik_cari = None
-    if "cr_tum_hareket_acik" not in st.session_state:
-        st.session_state.cr_tum_hareket_acik = {}
     if st.session_state.get("cr_arama_sifirla"):
         st.session_state["cr_arama"] = ""
         st.session_state["cr_arama_sifirla"] = False
@@ -793,7 +951,7 @@ def cari_raporlarim_bileseni():
 
     arama = st.text_input(
         "Cari / Hareket / Belge Ara",
-        placeholder="Ünvan, cari kodu, belge/makbuz no veya açıklama...",
+        placeholder="",
         key="cr_arama",
     ).strip().casefold()
 
@@ -836,12 +994,15 @@ def cari_raporlarim_bileseni():
 
         cari_uygun_hareketler: list[dict] = []
         for ch in f_info["hareketler"]:
-            if tur_filtre != "Tümü" and _hareket_turu_sinifi(ch["tur"]) != tur_filtre:
+            if tur_filtre != "Tümü" and _hareket_turu_sinifi(ch["tur"], ch.get("kaynak", "")) != tur_filtre:
                 continue
-            if tarih_filtre_aktif and ch.get("tarih_obj"):
-                if bas_tarih and ch["tarih_obj"] < bas_tarih:
+            if tarih_filtre_aktif:
+                hareket_tarihi = ch.get("tarih_obj")
+                if not hareket_tarihi:
                     continue
-                if bit_tarih and ch["tarih_obj"] > bit_tarih:
+                if bas_tarih and hareket_tarihi < bas_tarih:
+                    continue
+                if bit_tarih and hareket_tarihi > bit_tarih:
                     continue
             if vade_filtre != "Tümü":
                 vade_d = ch.get("vade_obj")
@@ -860,12 +1021,6 @@ def cari_raporlarim_bileseni():
                 if arama not in birlesik_h and arama not in birlesik_f:
                     continue
             cari_uygun_hareketler.append(ch)
-
-        if arama and not cari_uygun_hareketler:
-            birlesik_f = f"{f_info['unvan']} {f_info['cari_kod']} {f_info['detay']}".casefold()
-            if arama not in birlesik_f:
-                continue
-            cari_uygun_hareketler = list(f_info["hareketler"])
 
         if (tur_filtre != "Tümü" or tarih_filtre_aktif or vade_filtre != "Tümü") and not cari_uygun_hareketler:
             continue
@@ -894,23 +1049,23 @@ def cari_raporlarim_bileseni():
     toplam_alacak = sum(x["alacak"] for x in filtrelenmis_hareketler)
     net_fark = toplam_alacak - toplam_borc
 
-    if secili_firma_key and secili_firma_key in firma_ozet:
-        f_info = firma_ozet[secili_firma_key]
-        net_cari = f_info["net_bakiye"]
-        durum_rozet = "Alacaklı" if net_cari > 0.005 else ("Borçlu" if net_cari < -0.005 else "Dengede")
-        detay_satir = f" • {html.escape(f_info['detay'])}" if f_info["detay"] else ""
-        st.markdown(
-            f"<div class='cr-aciklama'><b>Seçili Cari:</b> {html.escape(f_info['unvan'])} "
-            f"({durum_rozet}: <b>{_fmt_tl(abs(net_cari))}</b>){detay_satir}</div>",
-            unsafe_allow_html=True,
-        )
-
     st.markdown(
-        f"<div class='cr-kpi-grid'>"
-        f"<div class='cr-kpi'><div class='cr-kpi-lbl'>Toplam Borç</div><div class='cr-kpi-val cr-borc'>{_fmt_tl(toplam_borc)}</div></div>"
-        f"<div class='cr-kpi'><div class='cr-kpi-lbl'>Toplam Alacak</div><div class='cr-kpi-val cr-alacak'>{_fmt_tl(toplam_alacak)}</div></div>"
-        f"<div class='cr-kpi'><div class='cr-kpi-lbl'>Net Fark</div><div class='cr-kpi-val cr-net'>{_fmt_tl(net_fark)}</div></div>"
-        f"</div>",
+        f"""
+        <div class="cr-kpi-grid">
+            <div class="cr-kpi">
+                <div class="cr-kpi-lbl">Toplam Borç</div>
+                <div class="cr-kpi-val cr-borc">{_fmt_tl(toplam_borc)}</div>
+            </div>
+            <div class="cr-kpi">
+                <div class="cr-kpi-lbl">Ödenen / Düşülen</div>
+                <div class="cr-kpi-val cr-alacak">{_fmt_tl(toplam_alacak)}</div>
+            </div>
+            <div class="cr-kpi">
+                <div class="cr-kpi-lbl">Net Fark</div>
+                <div class="cr-kpi-val cr-net">{_fmt_tl(net_fark)}</div>
+            </div>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
 
@@ -934,7 +1089,7 @@ def cari_raporlarim_bileseni():
                 "Tarih": x["tarih"],
                 "Tür": x["tur"],
                 "Borç": _fmt_sayi(x["borc"]),
-                "Alacak": _fmt_sayi(x["alacak"]),
+                "Düşülen": _fmt_sayi(x["alacak"]),
                 "Bakiye": _fmt_sayi(x["bakiye_mutlak"]),
                 "B/A": x["ba"],
                 "Açıklama": x["aciklama"],
@@ -943,179 +1098,99 @@ def cari_raporlarim_bileseni():
         ]
         st.dataframe(tablo_satirlari, use_container_width=True, hide_index=True)
     else:
-        for idx_f, f_item in enumerate(filtrelenmis_firmalar):
-            fk = f_item["firma_key"]
-            ekstre_acik = st.session_state.cr_acik_cari == fk
-            tum_hareket_acik = bool(st.session_state.cr_tum_hareket_acik.get(fk, False))
-
+        for f_item in filtrelenmis_firmalar:
             net_firma = f_item["net_bakiye"]
-            bakiye_gosterim = _fmt_bakiye_etiket(net_firma)
+            bakiye_gosterim = _fmt_tl(abs(net_firma))
 
             son_b = f_item["son_borc"]
             son_a = f_item["son_alacak"]
             if son_a > 0 and son_b == 0:
-                yon_html = f"<span class='sub-right'>▲ Azalan: {_fmt_tl(son_a)}</span>"
+                yon_html = f"<span class='cr-yon-alacak'>▲ Ödenen: {_fmt_tl(son_a)}</span>"
             elif son_b > 0 and son_a == 0:
-                yon_html = f"<span class='sub-right-borc'>▼ Borç: {_fmt_tl(son_b)}</span>"
+                yon_html = f"<span class='cr-yon-borc'>▼ Borç: {_fmt_tl(son_b)}</span>"
             else:
-                yon_html = f"<span class='sub-right-notr'>{_fmt_bakiye_etiket(net_firma)}</span>"
+                yon_html = f"<span class='cr-yon-notr'>{html.escape(_fmt_bakiye_etiket(net_firma))}</span>"
 
-            ekstre_html = ""
-            if ekstre_acik:
-                d_borc = f_item["borc"]
-                d_alacak = f_item["alacak"]
-                d_net_etiket = _fmt_bakiye_etiket(net_firma)
-                unvan_esc = html.escape(f_item["unvan"])
+            vade_html = (
+                f"<div class='cr-kv'><span class='cr-lbl'>Son Vade</span>"
+                f"<span class='cr-val'>{html.escape(_tarih_tr(f_item['son_vade']))}</span></div>"
+                if f_item["son_vade"]
+                else ""
+            )
 
-                ekstre_html = (
-                    f"<div class='ekstre-box'>"
-                    f"<div class='ekstre-title'>{unvan_esc} — Detaylı Ekstre ({f_item['hareket_sayisi']} işlem)</div>"
-                    f"<div class='summary-grid'>"
-                    f"<div class='summary-item'><div class='summary-label'>Toplam Borç</div><div class='val-borc'>{_fmt_tl(d_borc)}</div></div>"
-                    f"<div class='summary-item'><div class='summary-label'>Ödenen / Düşülen</div><div class='val-alacak'>{_fmt_tl(d_alacak)}</div></div>"
-                    f"<div class='summary-item'><div class='summary-label'>Kalan Bakiye</div><div class='val-net'>{html.escape(d_net_etiket)}</div></div>"
+            tum_sirali_ters = list(reversed(f_item["gorunen_hareketler"]))
+            hareket_kartlari_html = []
+            for ch in tum_sirali_ters[:VARSAYILAN_EKSTRE_LIMIT]:
+                borc_mi = ch["borc"] > 0
+                hs_sinif = "cr-hs-borc" if borc_mi else "cr-hs-dusulen"
+                tutar_sinif = "cr-hs-tutar-borc" if borc_mi else "cr-hs-tutar-dusulen"
+                tutar_metin = f"Borç: {_fmt_tl(ch['borc'])}" if borc_mi else f"Ödenen: {_fmt_tl(ch['alacak'])}"
+
+                ekstra_bilgi = []
+                if ch.get("vade"):
+                    ekstra_bilgi.append(f"Vade: {html.escape(str(ch['vade']))}")
+                if ch.get("aciklama"):
+                    ekstra_bilgi.append(html.escape(str(ch["aciklama"])))
+                alt_metin = " • ".join(ekstra_bilgi)
+
+                kalem_html = (
+                    f"<div class='cr-hs-kalem'>{'<br>'.join('• ' + html.escape(str(k)) for k in ch['kalemler'])}</div>"
+                    if ch.get("kalemler")
+                    else ""
+                )
+
+                hareket_kartlari_html.append(
+                    f"<div class='cr-hareket-satir {hs_sinif}'>"
+                    f"<div class='cr-hs-sol'>"
+                    f"<div class='cr-hs-baslik'>{html.escape(str(ch['tur']))} <span class='cr-hs-belge'>• {html.escape(str(ch['belge_no']))}</span></div>"
+                    f"<div class='cr-hs-alt'>📅 {html.escape(str(ch['tarih']))} {('• ' + alt_metin) if alt_metin else ''}</div>"
+                    f"{kalem_html}"
+                    f"</div>"
+                    f"<div class='cr-hs-sag'>"
+                    f"<div class='{tutar_sinif}'>{tutar_metin}</div>"
+                    f"<div class='cr-hs-kalan'>{html.escape(_fmt_bakiye_etiket(ch['kalan_bakiye']))}</div>"
                     f"</div>"
                     f"</div>"
                 )
 
-            vade_satir_html = ""
-            if f_item["son_vade"]:
-                vade_satir_html = (
-                    f"<div class='row-between'>"
-                    f"<span class='detail-label'>Son Vade</span>"
-                    f"<span class='detail-value'>{html.escape(_tarih_tr(f_item['son_vade']))}</span>"
-                    f"</div>"
-                )
-            # Mevcut satır:
-# col_kart, col_ikon = st.columns([1, 0.14])
+            ekstre_detay_html = (
+                f"<div class='cr-ekstre-icerik'>"
+                f"<div class='cr-ekstre-ozet'>"
+                f"<div class='cr-ekstre-baslik'>{html.escape(str(f_item['unvan']))} — Detaylı Ekstre ({f_item['hareket_sayisi']} işlem)</div>"
+                f"<div class='cr-ekstre-3'>"
+                f"<div><div class='cr-ekstre-lbl'>Toplam Borç</div><div class='cr-ekstre-val cr-borc'>{_fmt_tl(f_item['borc'])}</div></div>"
+                f"<div><div class='cr-ekstre-lbl'>Toplam Ödenen </div><div class='cr-ekstre-val cr-alacak'>{_fmt_tl(f_item['alacak'])}</div></div>"
+                f"<div><div class='cr-ekstre-lbl'>Kalan Bakiye</div><div class='cr-ekstre-val cr-net'>{html.escape(_fmt_bakiye_etiket(net_firma))}</div></div>"
+                f"</div>"
+                f"</div>"
+                f"{''.join(hareket_kartlari_html)}"
+                f"</div>"
+            )
 
-# Güncel satır (Ortalamak için):
-            col_kart, col_ikon = st.columns([1, 0.14], vertical_alignment="top")
+            kart_tam_html = (
+                f"<details class='cr-html-card'>"
+                f"<summary>"
+                f"<div class='cr-top-bar'>"
+                f"<span class='cr-unvan'>{html.escape(str(f_item['unvan']))}</span>"
+                f"<div class='cr-sag-grup'>"
+                f"<span class='cr-bakiye'>{html.escape(bakiye_gosterim)}</span>"
+                f"<span class='cr-ok-kutu'>›</span>"
+                f"</div>"
+                f"</div>"
+                f"<div class='cr-sub-satir'>"
+                f"<span class='cr-tarih'>{html.escape(_tarih_tr(f_item['son_tarih']))} • {f_item['hareket_sayisi']} işlem</span>"
+                f"{yon_html}"
+                f"</div>"
+                f"<div class='cr-kv'><span class='cr-lbl'>Son İşlem</span><span class='cr-val'>{html.escape(str(f_item['son_tur'] or '-'))}</span></div>"
+                f"<div class='cr-kv'><span class='cr-lbl'>Son Belge No</span><span class='cr-val'>{html.escape(str(f_item['son_belge_no'] or '-'))}</span></div>"
+                f"{vade_html}"
+                f"<div class='cr-kv'><span class='cr-lbl'>Son Açıklama</span><span class='cr-val'>{html.escape(str(f_item['son_aciklama'] or '-'))}</span></div>"
+                f"</summary>"
+                f"{ekstre_detay_html}"
+                f"</details>"
+            )
 
-
-
-            
-            with col_kart:
-                kart_html = (
-                    f"<div class='cr-card-marker'></div>"
-                    f"<div class='cr-title-group'>"
-                    f"<span class='title-text'>{html.escape(str(f_item['unvan']))}</span>"
-                    f"<span class='balance-text'>{html.escape(bakiye_gosterim)}</span>"
-                    f"</div>"
-                    f"<div style='height: 10px;'></div>"
-                    f"<div class='row-between cr-sub-divider-row'>"
-                    f"<span class='sub-left'>{html.escape(_tarih_tr(f_item['son_tarih']))} • {f_item['hareket_sayisi']} işlem</span>"
-                    f"{yon_html}"
-                    f"</div>"
-                    f"<div class='row-between'>"
-                    f"<span class='detail-label'>Son İşlem</span>"
-                    f"<span class='detail-value'>{html.escape(str(f_item['son_tur'] or '-'))}</span>"
-                    f"</div>"
-                    f"<div class='row-between'>"
-                    f"<span class='detail-label'>Son Belge No</span>"
-                    f"<span class='detail-value'>{html.escape(str(f_item['son_belge_no'] or '-'))}</span>"
-                    f"</div>"
-                    f"{vade_satir_html}"
-                    f"<div class='row-between'>"
-                    f"<span class='detail-label'>Son Açıklama</span>"
-                    f"<span class='detail-value'>{html.escape(str(f_item['son_aciklama'] or '-'))}</span>"
-                    f"</div>"
-                    f"{ekstre_html}"
-                )
-                st.markdown(kart_html, unsafe_allow_html=True)
-                    # 5. fotoğraftaki kart çizdirme satırının hemen altı:
-                
-
-    # --- ESKİ BLOĞU SİLİP BUNU YAPIŞTIR ---
-            with col_ikon:
-                 ikon = "▲" if ekstre_acik else "▼"
-                 if st.button(ikon, key=f"cr_eks_btn_{fk}_{idx_f}", use_container_width=True):
-                     st.session_state.cr_acik_cari = None if ekstre_acik else fk
-                     st.rerun()
-    # ---------------------------------------
-
-    
-
-
-        
-
-            if ekstre_acik:
-                tum_sirali_ters = list(reversed(f_item["gorunen_hareketler"]))
-                gosterilecek_hareketler = (
-                    tum_sirali_ters if tum_hareket_acik else tum_sirali_ters[:VARSAYILAN_EKSTRE_LIMIT]
-                )
-
-                for ch in gosterilecek_hareketler:
-                    if ch["borc"] > 0:
-                        tutar_html = f"<span style='color:#dc2626; font-weight:700;'>Borç: {_fmt_tl(ch['borc'])}</span>"
-                    else:
-                        tutar_html = f"<span style='color:#16a34a; font-weight:700;'>Düşülen: {_fmt_tl(ch['alacak'])}</span>"
-
-                    ekstra_bilgi = []
-                    if ch.get("vade"):
-                        ekstra_bilgi.append(f"Vade: {html.escape(str(ch['vade']))}")
-                    if ch.get("odeme_yontemi"):
-                        ekstra_bilgi.append(html.escape(str(ch["odeme_yontemi"])))
-                    if ch.get("aciklama"):
-                        ekstra_bilgi.append(html.escape(str(ch["aciklama"])))
-                    alt_metin = " • ".join(ekstra_bilgi)
-
-                    kalem_html = ""
-                    if ch.get("kalemler"):
-                        kalem_satirlari = "<br>".join(f"• {html.escape(str(k))}" for k in ch["kalemler"])
-                        kalem_html = f"<div class='cr-kalem-tag'>{kalem_satirlari}</div>"
-
-                    st.markdown(
-                        f"<div class='cr-eks-row'>"
-                        f"<div style='display:flex; justify-content:space-between; gap:6px; align-items:center; font-size:10.5px;'>"
-                        f"<span style='font-weight:700; color:#111827;'>{html.escape(str(ch['tur']))} • <span style='color:#1b4d5c;'>{html.escape(str(ch['belge_no']))}</span></span>"
-                        f"{tutar_html}"
-                        f"</div>"
-                        f"<div style='display:flex; justify-content:space-between; gap:6px; align-items:center; font-size:9px; color:#6b7280; margin-top:3px;'>"
-                        f"<span>📅 {html.escape(str(ch['tarih']))} {('• ' + alt_metin) if alt_metin else ''}</span>"
-                        f"<span style='font-weight:700; color:#374151; white-space:nowrap;'>Bakiye: {html.escape(_fmt_bakiye_etiket(ch['kalan_bakiye']))}</span>"
-                        f"</div>"
-                        f"{kalem_html}"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-
-                if len(tum_sirali_ters) > VARSAYILAN_EKSTRE_LIMIT:
-                    buton_etiketi = (
-                        "Son 5 Hareketi Göster"
-                        if tum_hareket_acik
-                        else f"Tüm Hareketleri Göster ({len(tum_sirali_ters)} işlem)"
-                    )
-                    if st.button(buton_etiketi, key=f"cr_tum_h_{fk}_{idx_f}", use_container_width=True):
-                        st.session_state.cr_tum_hareket_acik[fk] = not tum_hareket_acik
-                        st.rerun()
-
-                df_eks = pd.DataFrame([
-                    {
-                        "Tarih": ch["tarih"],
-                        "İşlem Türü": ch["tur"],
-                        "Belge No": ch["belge_no"],
-                        "Açıklama": ch["aciklama"],
-                        "Vade": ch["vade"],
-                        "Ödeme Yöntemi": ch["odeme_yontemi"],
-                        "Kalemler": " | ".join(ch["kalemler"]),
-                        "Borç (TL)": ch["borc"],
-                        "Düşülen (TL)": ch["alacak"],
-                        "Yürüyen Bakiye (TL)": ch["kalan_bakiye"],
-                    }
-                    for ch in f_item["hareketler"]
-                ])
-                csv_eks_buf = io.StringIO()
-                df_eks.to_csv(csv_eks_buf, index=False, sep=";")
-                st.download_button(
-                    label="📥 Ayrıntılı Ekstreyi CSV İndir",
-                    data=csv_eks_buf.getvalue().encode("utf-8-sig"),
-                    file_name=f"{f_item['cari_kod'] or 'cari'}_ekstre.csv",
-                    mime="text/csv",
-                    key=f"cr_eks_csv_{fk}_{idx_f}",
-                    use_container_width=True,
-                )
-
+            st.markdown(kart_tam_html, unsafe_allow_html=True)
     csv_buf = io.StringIO()
     writer = csv.writer(csv_buf, delimiter=";")
     writer.writerow(["Unvan", "Cari Kodu", "Belge No", "Tarih", "Islem Turu", "Borc", "Dusulen", "Bakiye", "B/A", "Aciklama"])

@@ -1,4 +1,3 @@
-import os
 import re
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -164,24 +163,20 @@ def format_tr(val):
     return formatted.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def metni_sayiya_cevir(deger, default=0.0):
-    if deger is None:
-        return default
-    if isinstance(deger, (int, float)):
-        return float(deger)
-    s = str(deger).strip().replace("₺", "").replace(" ", "")
-    if not s:
-        return default
-    eslesme = re.match(r"^([\d.]+)[.,](\d{1,2})$", s)
+def metni_sayiya_cevir(deger: str) -> float:
+    if not deger or not str(deger).strip():
+        return 0.0
+    deger = str(deger).strip()
+    eslesme = re.match(r"^([\d.]+)[.,](\d{1,2})$", deger)
     if eslesme:
         tam_kisim = eslesme.group(1).replace(".", "")
         kurus_kisim = eslesme.group(2)
         return float(f"{tam_kisim}.{kurus_kisim}")
-    temiz = re.sub(r"[^\d]", "", s)
-    return float(temiz) if temiz else default
+    temiz = re.sub(r"[^\d]", "", deger)
+    return float(temiz) if temiz else 0.0
 
 
-def sayiyi_metne_cevir(sayi):
+def sayiyi_metne_cevir(sayi: float) -> str:
     if sayi is None or float(sayi) == 0.0:
         return "0,00"
     return f"{float(sayi):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -200,7 +195,7 @@ def normalize_birim(birim):
 
 def canli_para_formati_aktif_et():
     components.html(
-        """
+        r"""
         <script>
         const doc = window.parent.document;
 
@@ -256,6 +251,90 @@ def canli_para_formati_aktif_et():
         bagla();
         const observer = new MutationObserver(bagla);
         observer.observe(doc.body, { childList: true, subtree: true });
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def tiklaninca_buyuyen_kutulari_aktif_et():
+    components.html(
+        """
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            const hedefler = ["En (cm)", "Boy (cm)", "Adet", "Miktar", "Alış Fiyatı", "KDV"];
+
+            if (!doc.getElementById("genis-kutu-stil")) {
+                const style = doc.createElement("style");
+                style.id = "genis-kutu-stil";
+                style.textContent = `
+                    .genis-kutu-aktif {
+                        position: fixed !important;
+                        left: 50% !important;
+                        top: 32% !important;
+                        transform: translate(-50%, -50%) !important;
+                        width: min(92vw, 560px) !important;
+                        z-index: 99999 !important;
+                        background: #ffffff !important;
+                        padding: 18px 20px !important;
+                        border-radius: 16px !important;
+                        border: 2px solid #164e63 !important;
+                        box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35) !important;
+                    }
+                    .genis-kutu-aktif label {
+                        font-size: 16px !important;
+                        font-weight: 700 !important;
+                        color: #164e63 !important;
+                        margin-bottom: 8px !important;
+                    }
+                    .genis-kutu-aktif input {
+                        height: 58px !important;
+                        font-size: 24px !important;
+                        font-weight: 700 !important;
+                        padding: 10px 14px !important;
+                    }
+                `;
+                doc.head.appendChild(style);
+            }
+
+            function temizleOncekiler(haricKutusu) {
+                doc.querySelectorAll(".genis-kutu-aktif").forEach(el => {
+                    if (el !== haricKutusu) {
+                        el.classList.remove("genis-kutu-aktif");
+                    }
+                });
+            }
+
+            function baglaGenisKutular() {
+                doc.querySelectorAll('div[data-testid="stTextInput"]').forEach(wrap => {
+                    const lbl = wrap.querySelector("label");
+                    const inp = wrap.querySelector('input[placeholder="0,00"]');
+                    if (!lbl || !inp) return;
+                    const eslesiyor = hedefler.some(h => lbl.textContent.includes(h));
+                    if (!eslesiyor || inp.dataset.genisKutuBagli) return;
+                    inp.dataset.genisKutuBagli = "true";
+
+                    inp.addEventListener("focus", function() {
+                        temizleOncekiler(wrap);
+                        wrap.classList.add("genis-kutu-aktif");
+                    });
+
+                    inp.addEventListener("blur", function() {
+                        setTimeout(() => {
+                            if (doc.activeElement !== inp) {
+                                wrap.classList.remove("genis-kutu-aktif");
+                            }
+                        }, 120);
+                    });
+                });
+            }
+
+            baglaGenisKutular();
+            const obs = new MutationObserver(baglaGenisKutular);
+            obs.observe(doc.body, { childList: true, subtree: true });
+        })();
         </script>
         """,
         height=0,
@@ -699,15 +778,6 @@ def apply_styles():
             text-align: right !important;
             font-variant-numeric: tabular-nums;
         }
-        .mobil-kart {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-left: 5px solid #0f766e;
-            border-radius: 12px;
-            padding: 12px 14px;
-            margin-bottom: 8px;
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-        }
         .kat-rozet {
             background: #e0f2fe;
             color: #0369a1;
@@ -716,6 +786,29 @@ def apply_styles():
             padding: 3px 10px;
             border-radius: 99px;
             white-space: nowrap;
+        }
+        /* Kart içindeki kalem butonu için kompakt stil */
+        div[data-testid="stHorizontalBlock"] div.stButton > button.kalem-btn-ozel,
+        div[class*="st-key-kart_duzenle_"] button {
+            background-color: #f8fafc !important;
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 8px !important;
+            padding: 4px 8px !important;
+            min-height: 32px !important;
+            height: 32px !important;
+            font-size: 14px !important;
+            line-height: 1 !important;
+            width: auto !important;
+            min-width: 34px !important;
+        }
+        div[class*="st-key-kart_duzenle_"] button:hover {
+            background-color: #e0f2fe !important;
+            border-color: #0284c7 !important;
+        }
+        div[class*="st-key-kart_duzenle_"] {
+            display: flex !important;
+            justify-content: flex-end !important;
+            align-items: center !important;
         }
         .sg-item-row {
             background: #f8fafc;
@@ -756,6 +849,10 @@ def apply_styles():
                 flex: 1 1 0 !important;
                 min-width: 0 !important;
             }
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]) {
+                flex: 0 0 42px !important;
+                min-width: 42px !important;
+            }
             .sg-hero-box {
                 padding: 11px 8px !important;
                 border-radius: 12px !important;
@@ -774,10 +871,6 @@ def apply_styles():
                 font-size: 11px !important;
                 padding: 8px 7px !important;
             }
-            .mobil-kart {
-                padding: 9px 10px !important;
-                border-radius: 10px !important;
-            }
             .kat-rozet {
                 font-size: 9px !important;
                 padding: 2px 6px !important;
@@ -792,12 +885,10 @@ def apply_styles():
             }
             div[data-testid="stTextInput"] input,
             div[data-testid="stNumberInput"] input,
-            div[data-baseweb="select"] > div,
-            div[data-baseweb="select"] span,
-            label {
-                font-size: 10.5px !important;
+            div[data-baseweb="select"] > div {
+                font-size: 12px !important;
             }
-            div.stButton > button {
+            div.stButton > button:not(.kalem-btn-ozel) {
                 width: 100% !important;
                 min-width: 0 !important;
                 font-size: 10px !important;
@@ -844,42 +935,6 @@ def fatura_giris_ekrani_bileseni():
     if "giris_pending_rev_inc" in st.session_state:
         st.session_state["giris_form_rev"] += int(st.session_state.pop("giris_pending_rev_inc"))
 
-    rev = st.session_state["giris_form_rev"]
-    k_belge_no = f"giris_belge_no_input_{rev}"
-    k_miktar = f"giris_miktar_input_{rev}"
-    k_birim = f"giris_birim_sec_{rev}"
-    k_fiyat = f"giris_fiyat_input_{rev}"
-    k_kdv = f"giris_kdv_sec_{rev}"
-    k_en = f"giris_en_input_{rev}"
-    k_boy = f"giris_boy_input_{rev}"
-    k_adet = f"giris_adet_input_{rev}"
-
-    if k_belge_no not in st.session_state:
-        st.session_state[k_belge_no] = sonraki_belge_no(st.session_state["giris_irsaliyeli"])
-    if k_miktar not in st.session_state:
-        st.session_state[k_miktar] = "0,00"
-    if k_birim not in st.session_state:
-        st.session_state[k_birim] = "m²"
-    if k_fiyat not in st.session_state:
-        st.session_state[k_fiyat] = "0,00"
-    if k_kdv not in st.session_state:
-        st.session_state[k_kdv] = "0,00"
-    if k_en not in st.session_state:
-        st.session_state[k_en] = "0,00"
-    if k_boy not in st.session_state:
-        st.session_state[k_boy] = "0,00"
-    if k_adet not in st.session_state:
-        st.session_state[k_adet] = "0,00"
-
-    if "giris_pending_belge_no" in st.session_state:
-        st.session_state[k_belge_no] = st.session_state.pop("giris_pending_belge_no")
-    if "giris_pending_miktar" in st.session_state:
-        st.session_state[k_miktar] = st.session_state.pop("giris_pending_miktar")
-    if "giris_pending_birim" in st.session_state:
-        st.session_state[k_birim] = normalize_birim(st.session_state.pop("giris_pending_birim"))
-    if "giris_pending_fiyat" in st.session_state:
-        st.session_state[k_fiyat] = st.session_state.pop("giris_pending_fiyat")
-
     def formu_temizle():
         yeni_rev = st.session_state["giris_form_rev"] + 1
         irs_mod = bool(st.session_state.get("giris_irsaliyeli", False))
@@ -888,13 +943,15 @@ def fatura_giris_ekrani_bileseni():
         st.session_state["giris_kalemler"] = []
         st.session_state["giris_son_stok_id"] = None
         st.session_state[f"giris_belge_no_input_{yeni_rev}"] = sonraki_belge_no(irs_mod)
-        st.session_state[f"giris_miktar_input_{yeni_rev}"] = "0,00"
+        st.session_state[f"giris_islem_tar_{yeni_rev}"] = date.today()
+        st.session_state[f"giris_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
+        st.session_state[f"giris_miktar_input_{yeni_rev}"] = ""
         st.session_state[f"giris_birim_sec_{yeni_rev}"] = "m²"
-        st.session_state[f"giris_fiyat_input_{yeni_rev}"] = "0,00"
-        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = "0,00"
-        st.session_state[f"giris_en_input_{yeni_rev}"] = "0,00"
-        st.session_state[f"giris_boy_input_{yeni_rev}"] = "0,00"
-        st.session_state[f"giris_adet_input_{yeni_rev}"] = "0,00"
+        st.session_state[f"giris_fiyat_input_{yeni_rev}"] = ""
+        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = ""
+        st.session_state[f"giris_en_input_{yeni_rev}"] = ""
+        st.session_state[f"giris_boy_input_{yeni_rev}"] = ""
+        st.session_state[f"giris_adet_input_{yeni_rev}"] = ""
 
     def belgeyi_forma_aktar(belge_id):
         belge_row, kalemler = get_belge_detay(belge_id)
@@ -905,6 +962,35 @@ def fatura_giris_ekrani_bileseni():
         st.session_state["giris_form_rev"] = yeni_rev
         st.session_state["giris_secili_id"] = int(belge_row["id"])
         st.session_state["giris_irsaliyeli"] = irs_mod
+
+        if belge_row.get("islem_tarihi"):
+            try:
+                st.session_state[f"giris_islem_tar_{yeni_rev}"] = datetime.strptime(
+                    str(belge_row["islem_tarihi"])[:10], "%Y-%m-%d"
+                ).date()
+            except ValueError:
+                st.session_state[f"giris_islem_tar_{yeni_rev}"] = date.today()
+        else:
+            st.session_state[f"giris_islem_tar_{yeni_rev}"] = date.today()
+
+        if belge_row.get("vade_tarihi"):
+            try:
+                st.session_state[f"giris_vade_tar_{yeni_rev}"] = datetime.strptime(
+                    str(belge_row["vade_tarihi"])[:10], "%Y-%m-%d"
+                ).date()
+            except ValueError:
+                st.session_state[f"giris_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
+        else:
+            st.session_state[f"giris_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
+
+        cari_listesi = get_cariler()
+        secili_cari_idx = 0
+        for i, cari in enumerate(cari_listesi):
+            if cari["id"] == belge_row["cari_id"]:
+                secili_cari_idx = i + 1
+                break
+        st.session_state[f"giris_cari_sec_{yeni_rev}"] = secili_cari_idx
+
         st.session_state["giris_kalemler"] = [
             {
                 "stok_id": k["stok_id"],
@@ -917,15 +1003,73 @@ def fatura_giris_ekrani_bileseni():
             }
             for k in kalemler
         ]
-        ilk_birim = normalize_birim(kalemler[0]["birim"]) if kalemler else "m²"
+        ilk_kalem = kalemler[0] if kalemler else None
+
+        stoklar = get_stoklar()
+        secili_stok_idx = 0
+        if ilk_kalem:
+            for i, stok in enumerate(stoklar):
+                if stok["id"] == ilk_kalem["stok_id"]:
+                    secili_stok_idx = i + 1
+                    break
+        st.session_state[f"giris_stok_sec_{yeni_rev}"] = secili_stok_idx
+        st.session_state["giris_son_stok_id"] = ilk_kalem["stok_id"] if ilk_kalem else None
+
+        ilk_birim = normalize_birim(ilk_kalem["birim"]) if ilk_kalem else "m²"
+        ilk_miktar = sayiyi_metne_cevir(ilk_kalem["miktar"]) if ilk_kalem else ""
+        ilk_fiyat = sayiyi_metne_cevir(ilk_kalem["birim_fiyat"]) if ilk_kalem else ""
+
         st.session_state[f"giris_belge_no_input_{yeni_rev}"] = str(belge_row.get("belge_no") or "")
-        st.session_state[f"giris_miktar_input_{yeni_rev}"] = "0,00"
+        st.session_state[f"giris_miktar_input_{yeni_rev}"] = ilk_miktar
         st.session_state[f"giris_birim_sec_{yeni_rev}"] = ilk_birim
-        st.session_state[f"giris_fiyat_input_{yeni_rev}"] = "0,00"
-        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = sayiyi_metne_cevir(belge_row.get("kdv_orani", 0.0))
-        st.session_state[f"giris_en_input_{yeni_rev}"] = "0,00"
-        st.session_state[f"giris_boy_input_{yeni_rev}"] = "0,00"
-        st.session_state[f"giris_adet_input_{yeni_rev}"] = "0,00"
+        st.session_state[f"giris_fiyat_input_{yeni_rev}"] = ilk_fiyat
+        kdv_val = float(belge_row.get("kdv_orani") or 0.0)
+        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = sayiyi_metne_cevir(kdv_val) if kdv_val else ""
+        st.session_state[f"giris_en_input_{yeni_rev}"] = ""
+        st.session_state[f"giris_boy_input_{yeni_rev}"] = ""
+        st.session_state[f"giris_adet_input_{yeni_rev}"] = ""
+
+    rev = st.session_state["giris_form_rev"]
+    k_belge_no = f"giris_belge_no_input_{rev}"
+    k_islem_tar = f"giris_islem_tar_{rev}"
+    k_vade_tar = f"giris_vade_tar_{rev}"
+    k_miktar = f"giris_miktar_input_{rev}"
+    k_birim = f"giris_birim_sec_{rev}"
+    k_fiyat = f"giris_fiyat_input_{rev}"
+    k_kdv = f"giris_kdv_sec_{rev}"
+    k_en = f"giris_en_input_{rev}"
+    k_boy = f"giris_boy_input_{rev}"
+    k_adet = f"giris_adet_input_{rev}"
+
+    if k_belge_no not in st.session_state:
+        st.session_state[k_belge_no] = sonraki_belge_no(st.session_state["giris_irsaliyeli"])
+    if k_islem_tar not in st.session_state:
+        st.session_state[k_islem_tar] = date.today()
+    if k_vade_tar not in st.session_state:
+        st.session_state[k_vade_tar] = date.today() + timedelta(days=15)
+    if k_miktar not in st.session_state:
+        st.session_state[k_miktar] = ""
+    if k_birim not in st.session_state:
+        st.session_state[k_birim] = "m²"
+    if k_fiyat not in st.session_state:
+        st.session_state[k_fiyat] = ""
+    if k_kdv not in st.session_state:
+        st.session_state[k_kdv] = ""
+    if k_en not in st.session_state:
+        st.session_state[k_en] = ""
+    if k_boy not in st.session_state:
+        st.session_state[k_boy] = ""
+    if k_adet not in st.session_state:
+        st.session_state[k_adet] = ""
+
+    if "giris_pending_belge_no" in st.session_state:
+        st.session_state[k_belge_no] = st.session_state.pop("giris_pending_belge_no")
+    if "giris_pending_miktar" in st.session_state:
+        st.session_state[k_miktar] = st.session_state.pop("giris_pending_miktar")
+    if "giris_pending_birim" in st.session_state:
+        st.session_state[k_birim] = normalize_birim(st.session_state.pop("giris_pending_birim"))
+    if "giris_pending_fiyat" in st.session_state:
+        st.session_state[k_fiyat] = st.session_state.pop("giris_pending_fiyat")
 
     if "giris_bildirim" in st.session_state and st.session_state["giris_bildirim"]:
         tur, mesaj = st.session_state.pop("giris_bildirim")
@@ -974,7 +1118,7 @@ def fatura_giris_ekrani_bileseni():
     with st.container(border=True):
         c_head, c_tog = st.columns([1.45, 1.0], gap="small")
         with c_head:
-            baslik_metni = "✏️ Belge Düzenleme" if duzenleme_aktif else "Stok Girişi"
+            baslik_metni = "✏️ Düzenleme" if duzenleme_aktif else "Stok Girişi"
             st.markdown(f"#### {baslik_metni}")
         with c_tog:
             onceki_mod = bool(st.session_state["giris_irsaliyeli"])
@@ -982,7 +1126,7 @@ def fatura_giris_ekrani_bileseni():
             if yeni_mod != onceki_mod:
                 st.session_state["giris_irsaliyeli"] = yeni_mod
                 if not duzenleme_aktif:
-                    st.session_state["giris_pending_belge_no"] = sonraki_belge_no(yeni_mod)
+                    st.session_state[k_belge_no] = sonraki_belge_no(yeni_mod)
                 st.rerun()
 
         c1, c2, c3 = st.columns([1.2, 1.0, 1.0], gap="small")
@@ -991,16 +1135,14 @@ def fatura_giris_ekrani_bileseni():
         with c2:
             islem_tarihi = st.date_input(
                 "İşlem Tarihi",
-                value=date.today(),
                 format="DD.MM.YYYY",
-                key=f"giris_islem_tar_{rev}",
+                key=k_islem_tar,
             )
         with c3:
             vade_tarihi = st.date_input(
                 "Vade Tarihi",
-                value=date.today() + timedelta(days=15),
                 format="DD.MM.YYYY",
-                key=f"giris_vade_tar_{rev}",
+                key=k_vade_tar,
             )
 
         cariler = get_cariler()
@@ -1033,47 +1175,47 @@ def fatura_giris_ekrani_bileseni():
                 st.session_state["giris_pending_birim"] = (
                     normalize_birim(secili_stok.get("birim")) if secili_stok else "m²"
                 )
-                st.session_state["giris_pending_fiyat"] = "0,00"
+                st.session_state["giris_pending_fiyat"] = ""
                 st.rerun()
 
         if not stoklar:
             st.warning("Kayıtlı stok kartı bulunamadı. Önce Stok Kartı Ekle ekranından ürün tanımlayın.")
 
         with st.expander("📐 Ölçü Hesaplayıcı (Opsiyonel - En × Boy × Adet)", expanded=False):
-            m1, m2, m3 = st.columns(3, gap="small")
+            m1, m2, m3 = st.columns(3)
             with m1:
                 en_str = st.text_input("En (cm)", placeholder="0,00", key=k_en)
             with m2:
                 boy_str = st.text_input("Boy (cm)", placeholder="0,00", key=k_boy)
             with m3:
                 adet_str = st.text_input("Adet", placeholder="0,00", key=k_adet)
-            en_val = metni_sayiya_cevir(en_str, 0.0)
-            boy_val = metni_sayiya_cevir(boy_str, 0.0)
-            adet_val = metni_sayiya_cevir(adet_str, 0.0)
+            en_val = metni_sayiya_cevir(en_str)
+            boy_val = metni_sayiya_cevir(boy_str)
+            adet_val = metni_sayiya_cevir(adet_str)
             hesaplanan_m2 = round((en_val / 100.0) * (boy_val / 100.0) * adet_val, 2)
             st.caption(f"Hesaplanan Alan: **{sayiyi_metne_cevir(hesaplanan_m2)} m²**")
             if st.button("Hesaplanan m² Değerini Miktara Aktar", use_container_width=True, key=f"giris_m2_aktar_{rev}"):
                 st.session_state["giris_pending_miktar"] = sayiyi_metne_cevir(hesaplanan_m2)
                 st.rerun()
 
-        k1, k2, k3, k4 = st.columns([1.0, 0.95, 1.15, 1.0], gap="small")
+        k1, k2, k3, k4 = st.columns([1.0, 0.95, 1.15, 1.0])
         with k1:
             miktar_str = st.text_input("Miktar", placeholder="0,00", key=k_miktar)
         with k2:
-            birim_str = st.selectbox("Birim", options=BIRIM_SECENEKLERI, key=k_birim)
+            birim_str = st.selectbox("Birim", BIRIM_SECENEKLERI, key=k_birim)
         with k3:
             fiyat_str = st.text_input("Alış Fiyatı (₺)", placeholder="0,00", key=k_fiyat)
         with k4:
             kdv_str = st.text_input("KDV (%)", placeholder="0,00", key=k_kdv)
 
-        kdv_orani = metni_sayiya_cevir(kdv_str, 0.0)
+        kdv_orani = metni_sayiya_cevir(kdv_str)
 
         if st.button("+ Kalem Ekle", type="primary", use_container_width=True, key=f"giris_kalem_ekle_btn_{rev}"):
             if not secili_stok:
                 st.error("Lütfen geçerli bir ürün seçin.")
             else:
-                miktar_val = metni_sayiya_cevir(miktar_str, 0.0)
-                fiyat_val = metni_sayiya_cevir(fiyat_str, 0.0)
+                miktar_val = metni_sayiya_cevir(miktar_str)
+                fiyat_val = metni_sayiya_cevir(fiyat_str)
                 birim_temiz = normalize_birim(birim_str or secili_stok.get("birim") or "m²")
                 if miktar_val <= 0:
                     st.error("Miktar sıfırdan büyük olmalıdır.")
@@ -1090,7 +1232,7 @@ def fatura_giris_ekrani_bileseni():
                             "tutar": tutar_val,
                         }
                     )
-                    st.session_state["giris_pending_miktar"] = "0,00"
+                    st.session_state["giris_pending_miktar"] = ""
                     st.rerun()
 
         kalemler = st.session_state["giris_kalemler"]
@@ -1251,31 +1393,102 @@ def fatura_giris_ekrani_bileseni():
         if not filtrelenen:
             st.info("Gösterilecek stok giriş belgesi bulunamadı.")
         elif gorunum_turu == "Mobil Kartlar":
-            for b in filtrelenen:
-                cari_ad = b.get("cari_unvan") or "Genel Tedarikçi"
-                belge_tur = b.get("belge_turu") or "Alış Faturası"
-                st.markdown(
-                    f"""<div class="mobil-kart">
-<div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-<span style="font-weight:700; font-size:14px; color:#0f172a;">{b['belge_no']}</span>
-<span class="kat-rozet">{belge_tur}</span>
-</div>
-<div style="font-size:12px; color:#64748b; margin-bottom:6px;">{cari_ad} • {_tarih_tr(b['islem_tarihi'])}</div>
-<div style="font-size:12px; color:#334155; display:flex; flex-wrap:wrap; gap:10px;">
-<span>📌 Durum: <strong>{b['durum']}</strong></span>
-<span>💰 Tutar: <strong>₺ {format_tr(b['genel_toplam'])}</strong></span>
-</div>
-</div>""",
-                    unsafe_allow_html=True,
-                )
-                st.button(
-                    f"✏️ Düzenle ({b['belge_no']})",
-                    key=f"giris_kart_duzenle_{b['id']}_{rev}",
-                    type="secondary",
-                    on_click=belgeyi_forma_aktar,
-                    args=(int(b["id"]),),
-                    use_container_width=True,
-                )
+                    for b in filtrelenen:
+                        b_id = int(b["id"])
+                        cari_ad = b.get("cari_unvan") or "Genel Tedarikçi"
+                        belge_tur = b.get("belge_turu") or "Alış Faturası"
+                        kdv_orani_b = float(b.get("kdv_orani") or 0.0)
+                        ara_top_b = float(b.get("ara_toplam") or 0.0)
+                        kdv_tut_b = float(b.get("kdv_tutari") or 0.0)
+                        genel_top_b = float(b.get("genel_toplam") or 0.0)
+
+                        kalem_satirlari_html = "".join(
+                            f"""<tr>
+        <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{k['stok_adi']}</td>
+        <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
+        <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
+        </tr>"""
+                            for k in (b.get("kalemler") or [])
+                        ) or """<tr>
+        <td colspan="3" style="padding:8px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
+        </tr>"""
+
+                        with st.container(border=True):
+                            kart_ust_sol, kart_ust_sag = st.columns([4.5, 1.0], gap="small")
+                            with kart_ust_sol:
+                                st.markdown(
+                                    f"""<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span style="font-weight:700; font-size:14px; color:#0f172a;">{b['belge_no']}</span>
+        <span class="kat-rozet">{belge_tur}</span>
+        </div>
+        <div style="font-size:12px; color:#64748b; margin-top:2px;">{cari_ad} • {_tarih_tr(b['islem_tarihi'])}</div>""",
+                                    unsafe_allow_html=True,
+                                )
+                            with kart_ust_sag:
+                                st.button(
+                                    "✏️",
+                                    key=f"kart_duzenle_{b_id}_{rev}",
+                                    on_click=belgeyi_forma_aktar,
+                                    args=(b_id,),
+                                    help="Belgeyi düzenlemek için forma aktar",
+                                )
+
+                            st.markdown(
+                                f"""<div style="font-size:12px; color:#334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:4px 0 6px 0;">
+        <span>📌 Durum: <strong>{b['durum']}</strong></span>
+        <span>💰 Genel Toplam: <strong style="color:#0f766e;">₺ {format_tr(genel_top_b)}</strong></span>
+        </div>
+        <details style="border-top:1px solid #e2e8f0; padding-top:8px; margin-top:4px;">
+        <summary style="list-style:none; cursor:pointer; font-size:12px; font-weight:700; color:#0f766e;">
+        &gt; Detay &amp; İşlem
+        </summary>
+        <div style="margin-top:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px; font-size:12px; color:#1e293b;">
+        <div style="display:flex; justify-content:space-between; border-bottom:1px dashed #cbd5e1; padding-bottom:8px; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+        <div>
+        <div style="font-weight:700; color:#0f172a; font-size:13px;">{belge_tur.upper()}</div>
+        <div style="color:#475569; margin-top:2px;">Belge No: <strong>{b['belge_no']}</strong></div>
+        <div style="color:#475569;">Cari: <strong>{cari_ad}</strong></div>
+        </div>
+        <div style="text-align:right;">
+        <div style="color:#475569;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
+        <div style="color:#475569;">Vade: <strong>{_tarih_tr(b.get('vade_tarihi'))}</strong></div>
+        <div style="color:#0f766e; font-weight:700; margin-top:2px;">{b.get('durum') or 'STOK İŞLENDİ'}</div>
+        </div>
+        </div>
+        <div style="overflow-x:auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;">
+        <table style="width:100%; border-collapse:collapse; font-size:11.5px;">
+        <thead>
+        <tr style="background:#f1f5f9; color:#334155;">
+        <th style="padding:6px 8px; text-align:left;">Ürün / Kalem</th>
+        <th style="padding:6px 8px; text-align:right;">Miktar × Fiyat</th>
+        <th style="padding:6px 8px; text-align:right;">Tutar</th>
+        </tr>
+        </thead>
+        <tbody>
+        {kalem_satirlari_html}
+        </tbody>
+        </table>
+        </div>
+        <div style="margin-top:8px; display:flex; justify-content:flex-end;">
+        <table style="width:240px; max-width:100%; border-collapse:collapse; font-size:12px;">
+        <tr>
+        <td style="padding:3px 6px; text-align:left; color:#334155;">Ara Toplam</td>
+        <td style="padding:3px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
+        </tr>
+        <tr>
+        <td style="padding:3px 6px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
+        <td style="padding:3px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
+        </tr>
+        <tr style="background:#e2e8f0;">
+        <td style="padding:5px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
+        <td style="padding:5px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
+        </tr>
+        </table>
+        </div>
+        </div>
+        </details>""",
+                                unsafe_allow_html=True,
+                            )
         else:
             satirlar_html = []
             for b in filtrelenen:
@@ -1337,6 +1550,7 @@ def fatura_giris_ekrani_bileseni():
                 )
 
     canli_para_formati_aktif_et()
+    tiklaninca_buyuyen_kutulari_aktif_et()
 
 
 if __name__ == "__main__":
