@@ -1302,7 +1302,7 @@ def fatura_giris_ekrani_bileseni():
         with k2:
             birim_str = st.selectbox("Birim", BIRIM_SECENEKLERI, key=k_birim)
         with k3:
-            fiyat_str = st.text_input("Alış Fiyatı (₺)", placeholder="0,00", key=k_fiyat)
+            fiyat_str = st.text_input("Alış Fiyat(₺)", placeholder="0,00", key=k_fiyat)
         with k4:
             kdv_str = st.text_input("KDV (%)", placeholder="0,00", key=k_kdv)
 
