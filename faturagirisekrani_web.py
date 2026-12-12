@@ -1,3 +1,4 @@
+import json
 import re
 import sqlite3
 from datetime import date, datetime
@@ -230,7 +231,6 @@ def canli_baslik_harfi_aktif_et():
         <script>
         (function() {
             const doc = window.parent.document;
-            const hedefler = ["Tedarikçi / Cari", "Ürün Adı"];
             let composing = false;
 
             function trLower(str) {
@@ -297,11 +297,11 @@ def canli_baslik_harfi_aktif_et():
 
             function bagla() {
                 doc.querySelectorAll('div[data-testid="stTextInput"]').forEach(wrap => {
-                    const lbl = wrap.querySelector("label");
                     const inp = wrap.querySelector("input");
-                    if (!lbl || !inp) return;
-                    const eslesiyor = hedefler.some(h => lbl.textContent.includes(h));
-                    if (!eslesiyor || inp.dataset.baslikBuyukBagli) return;
+                    if (!inp || inp.dataset.baslikBuyukBagli) return;
+                    if (inp.getAttribute("placeholder") === "0,00") return;
+                    if (inp.getAttribute("inputmode") === "decimal") return;
+
                     inp.dataset.baslikBuyukBagli = "true";
 
                     inp.addEventListener("compositionstart", () => {
@@ -325,6 +325,354 @@ def canli_baslik_harfi_aktif_et():
             const obs = new MutationObserver(bagla);
             obs.observe(doc.body, { childList: true, subtree: true });
         })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def acilir_oneri_listesi_aktif_et(cariler_data, stoklar_data):
+    cariler_json = json.dumps(cariler_data, ensure_ascii=False)
+    stoklar_json = json.dumps(stoklar_data, ensure_ascii=False)
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const doc = window.parent.document;
+            const win = window.parent;
+            const CARILER = {cariler_json};
+            const STOKLAR = {stoklar_json};
+
+            function trLower(str) {{
+                return String(str || "").replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase().trim();
+            }}
+
+            function trTitle(str) {{
+                const temiz = String(str || "").trim().replace(/\\s+/g, " ");
+                if (!temiz) return "";
+                return temiz.split(" ").map(k => {{
+                    if (!k) return "";
+                    const lc = trLower(k);
+                    const ch0 = lc.charAt(0);
+                    let up0;
+                    if (ch0 === "i") up0 = "İ";
+                    else if (ch0 === "ı") up0 = "I";
+                    else up0 = ch0.toLocaleUpperCase("tr-TR");
+                    return up0 + lc.slice(1);
+                }}).join(" ");
+            }}
+
+            function reactSetValue(input, value) {{
+                const proto = win.HTMLInputElement.prototype;
+                const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (nativeSetter) {{
+                    nativeSetter.call(input, value);
+                }} else {{
+                    input.value = value;
+                }}
+                const tracker = input._valueTracker;
+                if (tracker) {{
+                    tracker.setValue("");
+                }}
+                input.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                input.dispatchEvent(new Event("change", {{ bubbles: true }}));
+            }}
+
+            if (!doc.getElementById("sg-acilir-oneri-stil")) {{
+                const style = doc.createElement("style");
+                style.id = "sg-acilir-oneri-stil";
+                style.textContent = `
+                    #sg-acilir-oneri-kutu {{
+                        position: fixed;
+                        z-index: 999999;
+                        background: #2c3e50;
+                        color: #ffffff;
+                        border: 1px solid #4a587f;
+                        border-radius: 12px;
+                        padding: 6px;
+                        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+                        max-height: 290px;
+                        overflow-y: auto;
+                        display: none;
+                        font-family: inherit;
+                    }}
+                    .sg-oneri-satir {{
+                        padding: 8px 10px;
+                        border-radius: 8px;
+                        border-bottom: 1px solid #34495e;
+                        cursor: pointer;
+                        color: #ffffff;
+                    }}
+                    .sg-oneri-satir:last-child {{
+                        border-bottom: none;
+                    }}
+                    .sg-oneri-satir:hover,
+                    .sg-oneri-satir.aktif {{
+                        background: #34495e;
+                    }}
+                    .sg-oneri-baslik {{
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        line-height: 1.3;
+                    }}
+                    .sg-oneri-alt {{
+                        font-size: 11px;
+                        color: #cbd5e1;
+                        margin-top: 2px;
+                        line-height: 1.25;
+                    }}
+                `;
+                doc.head.appendChild(style);
+            }}
+
+            let popup = doc.getElementById("sg-acilir-oneri-kutu");
+            if (!popup) {{
+                popup = doc.createElement("div");
+                popup.id = "sg-acilir-oneri-kutu";
+                doc.body.appendChild(popup);
+            }}
+
+            let aktifInput = null;
+            let aktifTip = null;
+            let aktifIndex = -1;
+            let mevcutOneriler = [];
+
+            function popupGizle() {{
+                popup.style.display = "none";
+                popup.innerHTML = "";
+                aktifIndex = -1;
+                mevcutOneriler = [];
+            }}
+
+            function popupKonumlandir(input) {{
+                if (!input) return;
+                const rect = input.getBoundingClientRect();
+                const genislik = Math.max(rect.width, 280);
+                const sol = Math.min(rect.left, win.innerWidth - genislik - 8);
+                popup.style.left = Math.max(8, sol) + "px";
+                popup.style.top = (rect.bottom + 4) + "px";
+                popup.style.width = genislik + "px";
+            }}
+
+            function fiyatKutusuDoldur(fiyatDeger) {{
+                if (!fiyatDeger || Number(fiyatDeger) <= 0) return;
+                const formatted = Number(fiyatDeger).toLocaleString("tr-TR", {{
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                }});
+                doc.querySelectorAll('div[data-testid="stTextInput"]').forEach(wrap => {{
+                    const lbl = wrap.querySelector("label");
+                    const inp = wrap.querySelector("input");
+                    if (lbl && inp && lbl.textContent.includes("Alış Fiyat")) {{
+                        if (!inp.value || inp.value.trim() === "") {{
+                            reactSetValue(inp, formatted);
+                        }}
+                    }}
+                }});
+            }}
+
+            function birimKutusuSec(birimAdi) {{
+                if (!birimAdi) return;
+                doc.querySelectorAll('div[data-testid="stSelectbox"]').forEach(wrap => {{
+                    const lbl = wrap.querySelector("label");
+                    if (!lbl || !lbl.textContent.includes("Birim")) return;
+                    const inp = wrap.querySelector("input");
+                    const valDiv = wrap.querySelector('[data-testid="stMarkdownContainer"] p, [class*="singleValue"], span');
+                    if (inp) {{
+                        reactSetValue(inp, birimAdi);
+                        inp.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Enter", keyCode: 13, bubbles: true }}));
+                    }} else if (valDiv && valDiv.textContent.trim() !== birimAdi) {{
+                        const clickable = wrap.querySelector('[data-baseweb="select"] > div');
+                        if (clickable) clickable.click();
+                    }}
+                }});
+            }}
+
+            function oneriSec(item) {{
+                if (!aktifInput || !item) return;
+                if (aktifTip === "cari") {{
+                    const unvan = trTitle(item.unvan);
+                    reactSetValue(aktifInput, unvan);
+                }} else if (aktifTip === "stok") {{
+                    const ad = trTitle(item.stok_adi);
+                    reactSetValue(aktifInput, ad);
+                    if (item.birim) birimKutusuSec(item.birim);
+                    if (item.alis_fiyati) fiyatKutusuDoldur(item.alis_fiyati);
+                }}
+                popupGizle();
+            }}
+
+            function aktifSatiriGuncelle() {{
+                const satirlar = popup.querySelectorAll(".sg-oneri-satir");
+                satirlar.forEach((s, idx) => {{
+                    s.classList.toggle("aktif", idx === aktifIndex);
+                    if (idx === aktifIndex) {{
+                        s.scrollIntoView({{ block: "nearest" }});
+                    }}
+                }});
+            }}
+
+            function onerileriGoster(input, tip) {{
+                const q = trLower(input.value);
+                if (!q) {{
+                    popupGizle();
+                    return;
+                }}
+
+                aktifInput = input;
+                aktifTip = tip;
+                let eslesenler = [];
+
+                if (tip === "cari") {{
+                    const baslayan = [];
+                    const iceren = [];
+                    CARILER.forEach(c => {{
+                        const u = trLower(c.unvan);
+                        const k = trLower(c.cari_kodu);
+                        const a = trLower(c.adres_ozet);
+                        if (u.startsWith(q) || (k && k.startsWith(q))) {{
+                            baslayan.push(c);
+                        }} else if (u.includes(q) || (k && k.includes(q)) || (a && a.includes(q))) {{
+                            iceren.push(c);
+                        }}
+                    }});
+                    eslesenler = baslayan.concat(iceren).slice(0, 20);
+                }} else {{
+                    const baslayan = [];
+                    const iceren = [];
+                    STOKLAR.forEach(s => {{
+                        const ad = trLower(s.stok_adi);
+                        const kod = trLower(s.stok_kodu);
+                        if (ad.startsWith(q) || (kod && kod.startsWith(q))) {{
+                            baslayan.push(s);
+                        }} else if (ad.includes(q) || (kod && kod.includes(q))) {{
+                            iceren.push(s);
+                        }}
+                    }});
+                    eslesenler = baslayan.concat(iceren).slice(0, 20);
+                }}
+
+                mevcutOneriler = eslesenler;
+                if (!eslesenler.length) {{
+                    popupGizle();
+                    return;
+                }}
+
+                popup.innerHTML = "";
+                aktifIndex = 0;
+
+                eslesenler.forEach((item, idx) => {{
+                    const div = doc.createElement("div");
+                    div.className = "sg-oneri-satir" + (idx === 0 ? " aktif" : "");
+
+                    const baslik = doc.createElement("div");
+                    baslik.className = "sg-oneri-baslik";
+
+                    const alt = doc.createElement("div");
+                    alt.className = "sg-oneri-alt";
+
+                    if (tip === "cari") {{
+                        const kodEk = item.cari_kodu ? ` (${{item.cari_kodu}})` : "";
+                        baslik.textContent = `${{trTitle(item.unvan)}}${{kodEk}}`;
+                        alt.textContent = item.adres_ozet || item.grup || "Cari Kartı";
+                    }} else {{
+                        const kodEk = item.stok_kodu ? ` (${{item.stok_kodu}})` : "";
+                        baslik.textContent = `${{trTitle(item.stok_adi)}}${{kodEk}}`;
+                        alt.textContent = `Birim: ${{item.birim || "m²"}}`;
+                    }}
+
+                    div.appendChild(baslik);
+                    div.appendChild(alt);
+
+                    div.addEventListener("mousedown", (e) => {{
+                        e.preventDefault();
+                        oneriSec(item);
+                    }});
+                    div.addEventListener("mouseenter", () => {{
+                        aktifIndex = idx;
+                        aktifSatiriGuncelle();
+                    }});
+
+                    popup.appendChild(div);
+                }});
+
+                popupKonumlandir(input);
+                popup.style.display = "block";
+            }}
+
+            function hedefTipiBul(input) {{
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                if (!wrap) return null;
+                const lbl = wrap.querySelector("label");
+                if (!lbl) return null;
+                const txt = lbl.textContent || "";
+                if (txt.includes("Tedarikçi / Cari")) return "cari";
+                if (txt.includes("Ürün Adı")) return "stok";
+                return null;
+            }}
+
+            function kutulariBagla() {{
+                doc.querySelectorAll('div[data-testid="stTextInput"] input').forEach(inp => {{
+                    const tip = hedefTipiBul(inp);
+                    if (!tip || inp.dataset.oneriListeBagli) return;
+                    inp.dataset.oneriListeBagli = "true";
+
+                    inp.addEventListener("input", () => onerileriGoster(inp, tip));
+                    inp.addEventListener("focus", () => {{
+                        if (inp.value && inp.value.trim()) {{
+                            onerileriGoster(inp, tip);
+                        }}
+                    }});
+                    inp.addEventListener("keydown", (e) => {{
+                        if (popup.style.display !== "block" || !mevcutOneriler.length) return;
+                        if (e.key === "ArrowDown") {{
+                            e.preventDefault();
+                            aktifIndex = (aktifIndex + 1) % mevcutOneriler.length;
+                            aktifSatiriGuncelle();
+                        }} else if (e.key === "ArrowUp") {{
+                            e.preventDefault();
+                            aktifIndex = (aktifIndex - 1 + mevcutOneriler.length) % mevcutOneriler.length;
+                            aktifSatiriGuncelle();
+                        }} else if (e.key === "Enter" && aktifIndex >= 0) {{
+                            e.preventDefault();
+                            e.stopPropagation();
+                            oneriSec(mevcutOneriler[aktifIndex]);
+                        }} else if (e.key === "Escape") {{
+                            popupGizle();
+                        }}
+                    }});
+                    inp.addEventListener("blur", () => {{
+                        setTimeout(() => {{
+                            if (doc.activeElement !== inp) {{
+                                popupGizle();
+                            }}
+                        }}, 160);
+                    }});
+                }});
+            }}
+
+            doc.addEventListener("click", (e) => {{
+                if (!popup.contains(e.target) && e.target !== aktifInput) {{
+                    popupGizle();
+                }}
+            }});
+            win.addEventListener("resize", () => {{
+                if (popup.style.display === "block" && aktifInput) {{
+                    popupKonumlandir(aktifInput);
+                }}
+            }});
+            win.addEventListener("scroll", () => {{
+                if (popup.style.display === "block" && aktifInput) {{
+                    popupKonumlandir(aktifInput);
+                }}
+            }}, true);
+
+            kutulariBagla();
+            const obs = new MutationObserver(kutulariBagla);
+            obs.observe(doc.body, {{ childList: true, subtree: true }});
+        }})();
         </script>
         """,
         height=0,
@@ -1133,9 +1481,7 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[f"giris_islem_tar_{yeni_rev}"] = date.today()
         st.session_state[f"giris_vade_tar_{yeni_rev}"] = date.today()
         st.session_state[f"giris_cari_ara_{yeni_rev}"] = ""
-        st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
         st.session_state[f"giris_urun_ara_{yeni_rev}"] = ""
-        st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
         st.session_state[f"giris_miktar_input_{yeni_rev}"] = ""
         st.session_state[f"giris_birim_sec_{yeni_rev}"] = "m²"
         st.session_state[f"giris_fiyat_input_{yeni_rev}"] = ""
@@ -1188,7 +1534,6 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[f"giris_cari_ara_{yeni_rev}"] = baslik_harfleri_buyut(
             eslesen_cari["unvan"] if eslesen_cari else (belge_row.get("cari_unvan") or "")
         )
-        st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
 
         st.session_state["giris_kalemler"] = [
             {
@@ -1219,7 +1564,6 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[f"giris_urun_ara_{yeni_rev}"] = baslik_harfleri_buyut(
             eslesen_stok["stok_adi"] if eslesen_stok else (ilk_kalem.get("stok_adi") if ilk_kalem else "")
         )
-        st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
 
         ilk_birim = normalize_birim(ilk_kalem["birim"]) if ilk_kalem else "m²"
         ilk_miktar = sayiyi_metne_cevir(ilk_kalem["miktar"]) if ilk_kalem else ""
@@ -1240,9 +1584,7 @@ def fatura_giris_ekrani_bileseni():
     k_islem_tar = f"giris_islem_tar_{rev}"
     k_vade_tar = f"giris_vade_tar_{rev}"
     k_cari_ara = f"giris_cari_ara_{rev}"
-    k_cari_oneri = f"giris_cari_oneri_{rev}"
     k_urun_ara = f"giris_urun_ara_{rev}"
-    k_stok_oneri = f"giris_stok_oneri_{rev}"
     k_miktar = f"giris_miktar_input_{rev}"
     k_birim = f"giris_birim_sec_{rev}"
     k_fiyat = f"giris_fiyat_input_{rev}"
@@ -1259,12 +1601,8 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[k_vade_tar] = st.session_state[k_islem_tar]
     if k_cari_ara not in st.session_state:
         st.session_state[k_cari_ara] = ""
-    if k_cari_oneri not in st.session_state:
-        st.session_state[k_cari_oneri] = "— Kayıtlı Cari Seçin —"
     if k_urun_ara not in st.session_state:
         st.session_state[k_urun_ara] = ""
-    if k_stok_oneri not in st.session_state:
-        st.session_state[k_stok_oneri] = "— Kayıtlı Stok Seçin —"
     if k_miktar not in st.session_state:
         st.session_state[k_miktar] = ""
     if k_birim not in st.session_state:
@@ -1378,129 +1716,6 @@ def fatura_giris_ekrani_bileseni():
         cari_sorgu = baslik_harfleri_buyut(cari_ara_val)
         q_cari = tr_lower(cari_sorgu)
 
-        if q_cari:
-            onerilen_cariler = [
-                c_item
-                for c_item in cariler
-                if q_cari in tr_lower(c_item.get("unvan"))
-                or q_cari in tr_lower(c_item.get("cari_kodu"))
-            ]
-        else:
-            onerilen_cariler = cariler
-
-        def _cari_etiketi(c_item):
-            kod_kismi = f"{c_item['cari_kodu']} - " if c_item.get("cari_kodu") else ""
-            return f"{kod_kismi}{baslik_harfleri_buyut(c_item['unvan'])}"
-
-        cari_oneri_secenekleri = {
-            _cari_etiketi(c_item): c_item for c_item in onerilen_cariler
-        }
-
-        urun_sorgu = baslik_harfleri_buyut(urun_ara_val)
-        q_urun = tr_lower(urun_sorgu)
-
-        if q_urun:
-            onerilen_stoklar = [
-                s_item
-                for s_item in stoklar
-                if q_urun in tr_lower(s_item.get("stok_adi"))
-                or q_urun in tr_lower(s_item.get("stok_kodu"))
-            ]
-        else:
-            onerilen_stoklar = stoklar
-
-        def _stok_etiketi(s_item):
-            kod_kismi = f"{s_item['stok_kodu']} - " if s_item.get("stok_kodu") else ""
-            return f"{kod_kismi}{baslik_harfleri_buyut(s_item['stok_adi'])} ({normalize_birim(s_item.get('birim'))})"
-
-        oneri_secenekleri = {
-            _stok_etiketi(s_item): s_item for s_item in onerilen_stoklar
-        }
-
-        oneri_col1, oneri_col2 = st.columns(2, gap="small")
-        with oneri_col1:
-            if onerilen_cariler:
-                cari_oneri_listesi = ["— Kayıtlı Cari Seçin —"] + list(cari_oneri_secenekleri.keys())
-                secilen_cari_etiket = st.selectbox(
-                    "Kayıtlı Cari Önerileri",
-                    cari_oneri_listesi,
-                    label_visibility="collapsed",
-                    key=k_cari_oneri,
-                )
-            else:
-                secilen_cari_etiket = "— Kayıtlı Cari Seçin —"
-                st.caption("Kayıtlı cari eşleşmesi yok.")
-
-        with oneri_col2:
-            if not stoklar:
-                secilen_oneri_etiket = "— Kayıtlı Stok Seçin —"
-                st.warning("Kayıtlı stok kartı bulunamadı. Önce Stok Kartı Ekle ekranından ürün tanımlayın.")
-            elif onerilen_stoklar:
-                oneri_listesi = ["— Kayıtlı Stok Seçin —"] + list(oneri_secenekleri.keys())
-                secilen_oneri_etiket = st.selectbox(
-                    "Kayıtlı Stok Önerileri",
-                    oneri_listesi,
-                    label_visibility="collapsed",
-                    key=k_stok_oneri,
-                )
-            else:
-                secilen_oneri_etiket = "— Kayıtlı Stok Seçin —"
-                st.caption("Kayıtlı stok eşleşmesi yok.")
-
-        secili_oneri_cari = cari_oneri_secenekleri.get(secilen_cari_etiket)
-        secili_oneri_stok = oneri_secenekleri.get(secilen_oneri_etiket)
-
-        if (secili_oneri_cari and tr_lower(secili_oneri_cari["unvan"]) != q_cari) or (
-            secili_oneri_stok and tr_lower(secili_oneri_stok["stok_adi"]) != q_urun
-        ):
-            yeni_rev = st.session_state["giris_form_rev"] + 1
-            st.session_state["giris_form_rev"] = yeni_rev
-
-            yeni_cari_ad = (
-                baslik_harfleri_buyut(secili_oneri_cari["unvan"])
-                if secili_oneri_cari
-                else cari_sorgu
-            )
-            yeni_urun_ad = (
-                baslik_harfleri_buyut(secili_oneri_stok["stok_adi"])
-                if secili_oneri_stok
-                else urun_sorgu
-            )
-            yeni_birim = (
-                normalize_birim(secili_oneri_stok.get("birim"))
-                if secili_oneri_stok
-                else st.session_state.get(k_birim, "m²")
-            )
-            yeni_fiyat = (
-                sayiyi_metne_cevir(secili_oneri_stok["alis_fiyati"])
-                if secili_oneri_stok
-                and not st.session_state.get(k_fiyat)
-                and float(secili_oneri_stok.get("alis_fiyati") or 0.0) > 0
-                else st.session_state.get(k_fiyat, "")
-            )
-
-            st.session_state["giris_secili_cari_id"] = (
-                int(secili_oneri_cari["id"]) if secili_oneri_cari else None
-            )
-            st.session_state["giris_secili_stok_id"] = (
-                int(secili_oneri_stok["id"]) if secili_oneri_stok else None
-            )
-            st.session_state[f"giris_belge_no_input_{yeni_rev}"] = belge_no
-            st.session_state[f"giris_islem_tar_{yeni_rev}"] = islem_tarihi
-            st.session_state[f"giris_vade_tar_{yeni_rev}"] = islem_tarihi
-            st.session_state[f"giris_cari_ara_{yeni_rev}"] = yeni_cari_ad
-            st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
-            st.session_state[f"giris_urun_ara_{yeni_rev}"] = yeni_urun_ad
-            st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
-            st.session_state[f"giris_miktar_input_{yeni_rev}"] = st.session_state.get(k_miktar, "")
-            st.session_state[f"giris_birim_sec_{yeni_rev}"] = yeni_birim
-            st.session_state[f"giris_fiyat_input_{yeni_rev}"] = yeni_fiyat
-            st.session_state[f"giris_kdv_sec_{yeni_rev}"] = st.session_state.get(k_kdv, "")
-            st.session_state[f"giris_en_input_{yeni_rev}"] = st.session_state.get(k_en, "")
-            st.session_state[f"giris_boy_input_{yeni_rev}"] = st.session_state.get(k_boy, "")
-            st.session_state[f"giris_adet_input_{yeni_rev}"] = st.session_state.get(k_adet, "")
-            st.rerun()
-
         secili_cari = None
         if cari_sorgu:
             for c_item in cariler:
@@ -1508,6 +1723,9 @@ def fatura_giris_ekrani_bileseni():
                     secili_cari = c_item
                     break
         st.session_state["giris_secili_cari_id"] = int(secili_cari["id"]) if secili_cari else None
+
+        urun_sorgu = baslik_harfleri_buyut(urun_ara_val)
+        q_urun = tr_lower(urun_sorgu)
 
         secili_stok = None
         if urun_sorgu:
@@ -1553,9 +1771,7 @@ def fatura_giris_ekrani_bileseni():
                 st.session_state[f"giris_islem_tar_{yeni_rev}"] = islem_tarihi
                 st.session_state[f"giris_vade_tar_{yeni_rev}"] = islem_tarihi
                 st.session_state[f"giris_cari_ara_{yeni_rev}"] = cari_sorgu
-                st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
                 st.session_state[f"giris_urun_ara_{yeni_rev}"] = urun_sorgu
-                st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
                 st.session_state[f"giris_miktar_input_{yeni_rev}"] = sayiyi_metne_cevir(hesaplanan_m2)
                 st.session_state[f"giris_birim_sec_{yeni_rev}"] = st.session_state.get(k_birim, "m²")
                 st.session_state[f"giris_fiyat_input_{yeni_rev}"] = st.session_state.get(k_fiyat, "")
@@ -1610,9 +1826,7 @@ def fatura_giris_ekrani_bileseni():
                     st.session_state[f"giris_islem_tar_{yeni_rev}"] = islem_tarihi
                     st.session_state[f"giris_vade_tar_{yeni_rev}"] = islem_tarihi
                     st.session_state[f"giris_cari_ara_{yeni_rev}"] = cari_adi_buyuk
-                    st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
                     st.session_state[f"giris_urun_ara_{yeni_rev}"] = ""
-                    st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
                     st.session_state[f"giris_miktar_input_{yeni_rev}"] = ""
                     st.session_state[f"giris_birim_sec_{yeni_rev}"] = "m²"
                     st.session_state[f"giris_fiyat_input_{yeni_rev}"] = ""
@@ -1641,11 +1855,9 @@ def fatura_giris_ekrani_bileseni():
 
             st.session_state["giris_secili_stok_id"] = int(eslesen_s["id"]) if eslesen_s else None
             st.session_state[f"giris_cari_ara_{yeni_rev}"] = cari_sorgu
-            st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
             st.session_state[f"giris_urun_ara_{yeni_rev}"] = baslik_harfleri_buyut(
                 eslesen_s["stok_adi"] if eslesen_s else (klm.get("stok_adi") or "")
             )
-            st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
             st.session_state[f"giris_miktar_input_{yeni_rev}"] = sayiyi_metne_cevir(klm.get("miktar"))
             st.session_state[f"giris_birim_sec_{yeni_rev}"] = normalize_birim(klm.get("birim"))
             st.session_state[f"giris_fiyat_input_{yeni_rev}"] = sayiyi_metne_cevir(klm.get("birim_fiyat"))
@@ -2042,7 +2254,32 @@ def fatura_giris_ekrani_bileseni():
                     st.session_state["giris_tumunu_goster"] = not tumunu_goster
                     st.rerun()
 
+    cari_oneri_veri = [
+        {
+            "id": c.get("id"),
+            "cari_kodu": c.get("cari_kodu") or "",
+            "unvan": baslik_harfleri_buyut(c.get("unvan") or ""),
+            "grup": c.get("grup") or "Tedarikçi",
+            "adres_ozet": ", ".join(
+                p for p in [c.get("adres"), c.get("ilce"), c.get("il")] if p and str(p).strip()
+            )
+            or (c.get("grup") or "Cari Kartı"),
+        }
+        for c in cariler
+    ]
+    stok_oneri_veri = [
+        {
+            "id": s.get("id"),
+            "stok_kodu": s.get("stok_kodu") or "",
+            "stok_adi": baslik_harfleri_buyut(s.get("stok_adi") or ""),
+            "birim": normalize_birim(s.get("birim")),
+            "alis_fiyati": float(s.get("alis_fiyati") or 0.0),
+        }
+        for s in stoklar
+    ]
+
     canli_baslik_harfi_aktif_et()
+    acilir_oneri_listesi_aktif_et(cari_oneri_veri, stok_oneri_veri)
     canli_para_formati_aktif_et()
     tiklaninca_buyuyen_kutulari_aktif_et()
 
