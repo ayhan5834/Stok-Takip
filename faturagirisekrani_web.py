@@ -1,6 +1,6 @@
 import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -1133,7 +1133,9 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[f"giris_islem_tar_{yeni_rev}"] = date.today()
         st.session_state[f"giris_vade_tar_{yeni_rev}"] = date.today()
         st.session_state[f"giris_cari_ara_{yeni_rev}"] = ""
+        st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
         st.session_state[f"giris_urun_ara_{yeni_rev}"] = ""
+        st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
         st.session_state[f"giris_miktar_input_{yeni_rev}"] = ""
         st.session_state[f"giris_birim_sec_{yeni_rev}"] = "m²"
         st.session_state[f"giris_fiyat_input_{yeni_rev}"] = ""
@@ -1186,6 +1188,7 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[f"giris_cari_ara_{yeni_rev}"] = baslik_harfleri_buyut(
             eslesen_cari["unvan"] if eslesen_cari else (belge_row.get("cari_unvan") or "")
         )
+        st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
 
         st.session_state["giris_kalemler"] = [
             {
@@ -1216,6 +1219,7 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[f"giris_urun_ara_{yeni_rev}"] = baslik_harfleri_buyut(
             eslesen_stok["stok_adi"] if eslesen_stok else (ilk_kalem.get("stok_adi") if ilk_kalem else "")
         )
+        st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
 
         ilk_birim = normalize_birim(ilk_kalem["birim"]) if ilk_kalem else "m²"
         ilk_miktar = sayiyi_metne_cevir(ilk_kalem["miktar"]) if ilk_kalem else ""
@@ -1236,7 +1240,9 @@ def fatura_giris_ekrani_bileseni():
     k_islem_tar = f"giris_islem_tar_{rev}"
     k_vade_tar = f"giris_vade_tar_{rev}"
     k_cari_ara = f"giris_cari_ara_{rev}"
+    k_cari_oneri = f"giris_cari_oneri_{rev}"
     k_urun_ara = f"giris_urun_ara_{rev}"
+    k_stok_oneri = f"giris_stok_oneri_{rev}"
     k_miktar = f"giris_miktar_input_{rev}"
     k_birim = f"giris_birim_sec_{rev}"
     k_fiyat = f"giris_fiyat_input_{rev}"
@@ -1253,8 +1259,12 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[k_vade_tar] = st.session_state[k_islem_tar]
     if k_cari_ara not in st.session_state:
         st.session_state[k_cari_ara] = ""
+    if k_cari_oneri not in st.session_state:
+        st.session_state[k_cari_oneri] = "— Kayıtlı Cari Seçin —"
     if k_urun_ara not in st.session_state:
         st.session_state[k_urun_ara] = ""
+    if k_stok_oneri not in st.session_state:
+        st.session_state[k_stok_oneri] = "— Kayıtlı Stok Seçin —"
     if k_miktar not in st.session_state:
         st.session_state[k_miktar] = ""
     if k_birim not in st.session_state:
@@ -1366,18 +1376,141 @@ def fatura_giris_ekrani_bileseni():
             )
 
         cari_sorgu = baslik_harfleri_buyut(cari_ara_val)
+        q_cari = tr_lower(cari_sorgu)
+
+        if q_cari:
+            onerilen_cariler = [
+                c_item
+                for c_item in cariler
+                if q_cari in tr_lower(c_item.get("unvan"))
+                or q_cari in tr_lower(c_item.get("cari_kodu"))
+            ]
+        else:
+            onerilen_cariler = cariler
+
+        def _cari_etiketi(c_item):
+            kod_kismi = f"{c_item['cari_kodu']} - " if c_item.get("cari_kodu") else ""
+            return f"{kod_kismi}{baslik_harfleri_buyut(c_item['unvan'])}"
+
+        cari_oneri_secenekleri = {
+            _cari_etiketi(c_item): c_item for c_item in onerilen_cariler
+        }
+
+        urun_sorgu = baslik_harfleri_buyut(urun_ara_val)
+        q_urun = tr_lower(urun_sorgu)
+
+        if q_urun:
+            onerilen_stoklar = [
+                s_item
+                for s_item in stoklar
+                if q_urun in tr_lower(s_item.get("stok_adi"))
+                or q_urun in tr_lower(s_item.get("stok_kodu"))
+            ]
+        else:
+            onerilen_stoklar = stoklar
+
+        def _stok_etiketi(s_item):
+            kod_kismi = f"{s_item['stok_kodu']} - " if s_item.get("stok_kodu") else ""
+            return f"{kod_kismi}{baslik_harfleri_buyut(s_item['stok_adi'])} ({normalize_birim(s_item.get('birim'))})"
+
+        oneri_secenekleri = {
+            _stok_etiketi(s_item): s_item for s_item in onerilen_stoklar
+        }
+
+        oneri_col1, oneri_col2 = st.columns(2, gap="small")
+        with oneri_col1:
+            if onerilen_cariler:
+                cari_oneri_listesi = ["— Kayıtlı Cari Seçin —"] + list(cari_oneri_secenekleri.keys())
+                secilen_cari_etiket = st.selectbox(
+                    "Kayıtlı Cari Önerileri",
+                    cari_oneri_listesi,
+                    label_visibility="collapsed",
+                    key=k_cari_oneri,
+                )
+            else:
+                secilen_cari_etiket = "— Kayıtlı Cari Seçin —"
+                st.caption("Kayıtlı cari eşleşmesi yok.")
+
+        with oneri_col2:
+            if not stoklar:
+                secilen_oneri_etiket = "— Kayıtlı Stok Seçin —"
+                st.warning("Kayıtlı stok kartı bulunamadı. Önce Stok Kartı Ekle ekranından ürün tanımlayın.")
+            elif onerilen_stoklar:
+                oneri_listesi = ["— Kayıtlı Stok Seçin —"] + list(oneri_secenekleri.keys())
+                secilen_oneri_etiket = st.selectbox(
+                    "Kayıtlı Stok Önerileri",
+                    oneri_listesi,
+                    label_visibility="collapsed",
+                    key=k_stok_oneri,
+                )
+            else:
+                secilen_oneri_etiket = "— Kayıtlı Stok Seçin —"
+                st.caption("Kayıtlı stok eşleşmesi yok.")
+
+        secili_oneri_cari = cari_oneri_secenekleri.get(secilen_cari_etiket)
+        secili_oneri_stok = oneri_secenekleri.get(secilen_oneri_etiket)
+
+        if (secili_oneri_cari and tr_lower(secili_oneri_cari["unvan"]) != q_cari) or (
+            secili_oneri_stok and tr_lower(secili_oneri_stok["stok_adi"]) != q_urun
+        ):
+            yeni_rev = st.session_state["giris_form_rev"] + 1
+            st.session_state["giris_form_rev"] = yeni_rev
+
+            yeni_cari_ad = (
+                baslik_harfleri_buyut(secili_oneri_cari["unvan"])
+                if secili_oneri_cari
+                else cari_sorgu
+            )
+            yeni_urun_ad = (
+                baslik_harfleri_buyut(secili_oneri_stok["stok_adi"])
+                if secili_oneri_stok
+                else urun_sorgu
+            )
+            yeni_birim = (
+                normalize_birim(secili_oneri_stok.get("birim"))
+                if secili_oneri_stok
+                else st.session_state.get(k_birim, "m²")
+            )
+            yeni_fiyat = (
+                sayiyi_metne_cevir(secili_oneri_stok["alis_fiyati"])
+                if secili_oneri_stok
+                and not st.session_state.get(k_fiyat)
+                and float(secili_oneri_stok.get("alis_fiyati") or 0.0) > 0
+                else st.session_state.get(k_fiyat, "")
+            )
+
+            st.session_state["giris_secili_cari_id"] = (
+                int(secili_oneri_cari["id"]) if secili_oneri_cari else None
+            )
+            st.session_state["giris_secili_stok_id"] = (
+                int(secili_oneri_stok["id"]) if secili_oneri_stok else None
+            )
+            st.session_state[f"giris_belge_no_input_{yeni_rev}"] = belge_no
+            st.session_state[f"giris_islem_tar_{yeni_rev}"] = islem_tarihi
+            st.session_state[f"giris_vade_tar_{yeni_rev}"] = islem_tarihi
+            st.session_state[f"giris_cari_ara_{yeni_rev}"] = yeni_cari_ad
+            st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
+            st.session_state[f"giris_urun_ara_{yeni_rev}"] = yeni_urun_ad
+            st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
+            st.session_state[f"giris_miktar_input_{yeni_rev}"] = st.session_state.get(k_miktar, "")
+            st.session_state[f"giris_birim_sec_{yeni_rev}"] = yeni_birim
+            st.session_state[f"giris_fiyat_input_{yeni_rev}"] = yeni_fiyat
+            st.session_state[f"giris_kdv_sec_{yeni_rev}"] = st.session_state.get(k_kdv, "")
+            st.session_state[f"giris_en_input_{yeni_rev}"] = st.session_state.get(k_en, "")
+            st.session_state[f"giris_boy_input_{yeni_rev}"] = st.session_state.get(k_boy, "")
+            st.session_state[f"giris_adet_input_{yeni_rev}"] = st.session_state.get(k_adet, "")
+            st.rerun()
+
         secili_cari = None
         if cari_sorgu:
             for c_item in cariler:
-                if tr_lower(c_item.get("unvan")) == tr_lower(cari_sorgu):
+                if tr_lower(c_item.get("unvan")) == q_cari:
                     secili_cari = c_item
                     break
         st.session_state["giris_secili_cari_id"] = int(secili_cari["id"]) if secili_cari else None
 
-        urun_sorgu = baslik_harfleri_buyut(urun_ara_val)
         secili_stok = None
         if urun_sorgu:
-            q_urun = tr_lower(urun_sorgu)
             tam_stok = [
                 s_item
                 for s_item in stoklar
@@ -1400,9 +1533,6 @@ def fatura_giris_ekrani_bileseni():
 
         st.session_state["giris_secili_stok_id"] = int(secili_stok["id"]) if secili_stok else None
 
-        if not stoklar:
-            st.warning("Kayıtlı stok kartı bulunamadı. Önce Stok Kartı Ekle ekranından ürün tanımlayın.")
-
         with st.expander("📐 Ölçü Gir (Opsiyonel - En × Boy × Adet)", expanded=False):
             m1, m2, m3 = st.columns(3, gap="small")
             with m1:
@@ -1423,7 +1553,9 @@ def fatura_giris_ekrani_bileseni():
                 st.session_state[f"giris_islem_tar_{yeni_rev}"] = islem_tarihi
                 st.session_state[f"giris_vade_tar_{yeni_rev}"] = islem_tarihi
                 st.session_state[f"giris_cari_ara_{yeni_rev}"] = cari_sorgu
+                st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
                 st.session_state[f"giris_urun_ara_{yeni_rev}"] = urun_sorgu
+                st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
                 st.session_state[f"giris_miktar_input_{yeni_rev}"] = sayiyi_metne_cevir(hesaplanan_m2)
                 st.session_state[f"giris_birim_sec_{yeni_rev}"] = st.session_state.get(k_birim, "m²")
                 st.session_state[f"giris_fiyat_input_{yeni_rev}"] = st.session_state.get(k_fiyat, "")
@@ -1478,7 +1610,9 @@ def fatura_giris_ekrani_bileseni():
                     st.session_state[f"giris_islem_tar_{yeni_rev}"] = islem_tarihi
                     st.session_state[f"giris_vade_tar_{yeni_rev}"] = islem_tarihi
                     st.session_state[f"giris_cari_ara_{yeni_rev}"] = cari_adi_buyuk
+                    st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
                     st.session_state[f"giris_urun_ara_{yeni_rev}"] = ""
+                    st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
                     st.session_state[f"giris_miktar_input_{yeni_rev}"] = ""
                     st.session_state[f"giris_birim_sec_{yeni_rev}"] = "m²"
                     st.session_state[f"giris_fiyat_input_{yeni_rev}"] = ""
@@ -1507,9 +1641,11 @@ def fatura_giris_ekrani_bileseni():
 
             st.session_state["giris_secili_stok_id"] = int(eslesen_s["id"]) if eslesen_s else None
             st.session_state[f"giris_cari_ara_{yeni_rev}"] = cari_sorgu
+            st.session_state[f"giris_cari_oneri_{yeni_rev}"] = "— Kayıtlı Cari Seçin —"
             st.session_state[f"giris_urun_ara_{yeni_rev}"] = baslik_harfleri_buyut(
                 eslesen_s["stok_adi"] if eslesen_s else (klm.get("stok_adi") or "")
             )
+            st.session_state[f"giris_stok_oneri_{yeni_rev}"] = "— Kayıtlı Stok Seçin —"
             st.session_state[f"giris_miktar_input_{yeni_rev}"] = sayiyi_metne_cevir(klm.get("miktar"))
             st.session_state[f"giris_birim_sec_{yeni_rev}"] = normalize_birim(klm.get("birim"))
             st.session_state[f"giris_fiyat_input_{yeni_rev}"] = sayiyi_metne_cevir(klm.get("birim_fiyat"))
