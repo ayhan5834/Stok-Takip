@@ -1884,10 +1884,7 @@ def fatura_giris_ekrani_bileseni():
                         ):
                             genis_ekrani_ac()
                             st.rerun()
-                        st.markdown(
-                            '</div>',
-                            unsafe_allow_html=True
-                        )
+                        
 
                 aktif_liste_arama = str(st.session_state.get("giris_liste_sonuc") or "").strip()
                 if aktif_liste_arama:
