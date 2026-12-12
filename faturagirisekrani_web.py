@@ -1176,7 +1176,7 @@ def fatura_giris_ekrani_bileseni():
                     st.session_state[k_belge_no] = sonraki_belge_no(yeni_mod)
                 st.rerun()
 
-        c1, c2, c3 = st.columns([1.2, 1.0, 1.0], gap="small")
+        c1, c2, c3 = st.columns([1.0, 1.15, 1.15], gap="small")
         with c1:
             belge_no = st.text_input("Fiş / Fatura No", key=k_belge_no)
         with c2:
