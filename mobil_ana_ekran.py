@@ -78,7 +78,7 @@ EKRAN_BASLIKLARI: dict[str, str] = {
     "Yıl Sonu Raporu": "Yıl Sonu Raporu",
     "Kasa Durumu": "Kasa Durumu",
     "Finansal Durum": "Finansal Durum",
-    "Gider Yönetimi": "Gider Yönetimi",
+    "Gider Yonetimi": "Gider Yönetimi",
 }
 
 TUM_EKRANLAR: list[str] = list(EKRAN_BASLIKLARI.keys())
@@ -386,89 +386,25 @@ def _alt_logoyu_gizle_js():
         """
         <script>
         (function() {
-            const hedefler = [
-                'header[data-testid="stHeader"]',
-                '[data-testid="stHeader"]',
-                '[data-testid="stToolbar"]',
-                '[data-testid="stToolbarActions"]',
-                '[data-testid="stDecoration"]',
-                '[data-testid="stStatusWidget"]',
-                '[data-testid="manage-app-button"]',
-                '#MainMenu',
-                'footer',
-                '[data-testid="stFooter"]',
-                '[class*="viewerBadge"]',
-                '[class*="stDeployButton"]',
-                '[class*="_container_"] a[href*="streamlit.io"]',
-                '[class*="_viewerBadge_"]'
-            ];
-
-            function tekDokumandaGizle(doc) {
-                if (!doc || !doc.documentElement) return;
+            function gizle() {
                 try {
-                    if (!doc.getElementById("mobil-st-gizle-stil")) {
-                        const style = doc.createElement("style");
-                        style.id = "mobil-st-gizle-stil";
-                        style.textContent = `
-                            ${hedefler.join(", ")} {
-                                display: none !important;
-                                visibility: hidden !important;
-                                opacity: 0 !important;
-                                width: 0 !important;
-                                height: 0 !important;
-                                min-height: 0 !important;
-                                max-height: 0 !important;
-                                overflow: hidden !important;
-                                pointer-events: none !important;
-                            }
-                        `;
-                        (doc.head || doc.documentElement).appendChild(style);
-                    }
-
-                    doc.querySelectorAll(hedefler.join(", ")).forEach((el) => {
-                        el.style.setProperty("display", "none", "important");
-                        el.style.setProperty("visibility", "hidden", "important");
-                        el.style.setProperty("opacity", "0", "important");
-                        el.style.setProperty("height", "0", "important");
-                        el.style.setProperty("min-height", "0", "important");
-                        el.style.setProperty("max-height", "0", "important");
-                        el.style.setProperty("pointer-events", "none", "important");
+                    const doc = window.parent && window.parent.document ? window.parent.document : document;
+                    doc.querySelectorAll('footer, [data-testid="stFooter"], [class*="viewerBadge"], [class*="stDeployButton"]').forEach(el => {
+                        el.style.setProperty('display', 'none', 'important');
+                        el.style.setProperty('visibility', 'hidden', 'important');
+                        el.style.setProperty('height', '0', 'important');
                     });
-
-                    doc.querySelectorAll('a[href*="streamlit.io"], a[href*="streamlit.app"]').forEach((a) => {
-                        if (!a.closest(".gib-menu-item") && !a.closest(".gib-bottom-nav")) {
-                            const kapsayici = a.closest('[data-testid]') || a.parentElement || a;
-                            kapsayici.style.setProperty("display", "none", "important");
-                            kapsayici.style.setProperty("visibility", "hidden", "important");
+                    doc.querySelectorAll('a[href*="streamlit.io"], a[href*="streamlit.app"]').forEach(a => {
+                        if (!a.closest('.gib-menu-item') && !a.closest('.gib-bottom-nav')) {
+                            const host = a.closest('footer') || a.parentElement || a;
+                            host.style.setProperty('display', 'none', 'important');
                         }
                     });
-                } catch (err) {}
+                } catch (e) {}
             }
-
-            function hepsindeGizle() {
-                const pencereListesi = [window, window.parent, window.top];
-                pencereListesi.forEach((win) => {
-                    try {
-                        if (win && win.document) {
-                            tekDokumandaGizle(win.document);
-                        }
-                    } catch (err) {}
-                });
-            }
-
-            hepsindeGizle();
-            [150, 400, 800, 1500, 3000].forEach((ms) => setTimeout(hepsindeGizle, ms));
-
-            try {
-                const anaDoc = (window.parent && window.parent.document) || document;
-                if (anaDoc && anaDoc.body && !window.__mobilStGozlemci) {
-                    window.__mobilStGozlemci = new MutationObserver(hepsindeGizle);
-                    window.__mobilStGozlemci.observe(anaDoc.body, {
-                        childList: true,
-                        subtree: true
-                    });
-                }
-            } catch (err) {}
+            gizle();
+            setTimeout(gizle, 300);
+            setTimeout(gizle, 1000);
         })();
         </script>
         """,
@@ -476,21 +412,17 @@ def _alt_logoyu_gizle_js():
         width=0,
     )
 
+
 def mobil_stil_uygula():
     st.markdown(
         """
         <style>
-        header[data-testid="stHeader"],
-        [data-testid="stToolbar"],
-        [data-testid="stDecoration"],
-        [data-testid="stStatusWidget"],
-        [data-testid="manage-app-button"],
         #MainMenu,
         footer,
         footer[data-testid="stFooter"],
         div[data-testid="stFooter"],
         [class*="viewerBadge"],
-        [class*="stDeployButton"] {
+        [data-testid="stDeployButton"] {
             display: none !important;
             visibility: hidden !important;
             height: 0 !important;
@@ -499,6 +431,7 @@ def mobil_stil_uygula():
             overflow: hidden !important;
             pointer-events: none !important;
         }
+        header[data-testid="stHeader"] {background: transparent;}
         .stApp {
             background-color: #F2F5F8;
             color: #0f172a;
@@ -896,7 +829,6 @@ def _modul_ekran_gorunumu(secili_ekran: str, moduller: dict[str, object], cache_
 
     with st.container(border=True):
         ekran_icerigi_goster(secili_ekran, moduller, cache_bust)
-
 
 def main():
     mobil_stil_uygula()
