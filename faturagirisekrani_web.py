@@ -716,14 +716,6 @@ def genis_ekran_liste_koprusu_aktif_et(genis_ekran_aktif: bool):
             const GENIS_EKRAN_AKTIF = {aktif_str};
 
             function senkronizeEt() {{
-                const ustCapaci = doc.querySelector(".sg-sabit-ust-capaci");
-                if (ustCapaci) {{
-                    const ustBlok = ustCapaci.closest('div[data-testid="stVerticalBlock"]');
-                    if (ustBlok) {{
-                        ustBlok.classList.add("sg-sabit-ust-kutu");
-                    }}
-                }}
-
                 const expanders = Array.from(doc.querySelectorAll('div[data-testid="stExpander"]'));
                 const listeExp = expanders.find(el =>
                     (el.textContent || "").includes("Stok Giriş Listesi")
