@@ -725,6 +725,17 @@ def genis_ekran_liste_koprusu_aktif_et(genis_ekran_aktif: bool):
                     doc.body.classList.remove("sg-tam-ekran-liste-modu");
                 }}
 
+                doc.querySelectorAll(".sg-sabit-ust-kutu").forEach(sabitIc => {{
+                    const ustBlok = sabitIc.closest('div[data-testid="stVerticalBlock"]');
+                    if (ustBlok && ustBlok !== sabitIc) {{
+                        if (tamAktif) {{
+                            ustBlok.classList.add("sg-sabit-ust-kutu");
+                        }} else {{
+                            ustBlok.classList.remove("sg-sabit-ust-kutu");
+                        }}
+                    }}
+                }});
+
                 const expanders = Array.from(doc.querySelectorAll('div[data-testid="stExpander"]'));
                 const listeExp = expanders.find(el =>
                     (el.textContent || "").includes("Stok Giriş Listesi")
@@ -1208,6 +1219,7 @@ def belgeyi_veritabanindan_sil(belge_id):
         conn.close()
 
 
+
 def apply_styles():
     st.markdown(
         """
@@ -1222,11 +1234,10 @@ def apply_styles():
         }
         .main .block-container {
             max-width: 100% !important;
-            padding-top: 0.75rem !important;
-            padding-bottom: 5rem !important;
-            padding-left: 0.75rem !important;
-            padding-right: 0.75rem !important;
+            padding: 0.75rem 0.75rem 5rem 0.75rem !important;
         }
+
+        /* Üst özet kartı */
         .sg-hero-box {
             background: linear-gradient(135deg, #164e63 0%, #0f766e 100%);
             border-radius: 16px;
@@ -1269,6 +1280,8 @@ def apply_styles():
             overflow: hidden;
             text-overflow: ellipsis;
         }
+
+        /* Başlık ve toplam şeritleri */
         .sg-header-bar {
             background: #ffffff;
             border: 1px solid #e2e8f0;
@@ -1293,6 +1306,8 @@ def apply_styles():
             line-height: 1.45;
             word-break: break-word;
         }
+
+        /* Liste panelleri ve tam ekran modu */
         .sg-scroll-panel {
             max-height: 490px;
             overflow-y: auto;
@@ -1305,10 +1320,9 @@ def apply_styles():
             -webkit-overflow-scrolling: touch;
         }
         .sg-tam-ekran-liste {
-            max-height: calc(100vh - 150px);
+            max-height: calc(100vh - 180px);
             overflow-y: auto;
             overflow-x: hidden;
-            margin-top: 14px;
             border: 1px solid #cbd5e1;
             border-radius: 12px;
             background: #f8fafc;
@@ -1324,16 +1338,47 @@ def apply_styles():
             box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
         }
         .sg-sabit-ust-kutu {
-            background-color: #f4f6f8;
-            padding: 18px 4px 8px 4px;
-            border-bottom: 1px solid #cbd5e1;
-            margin-top: 6px;
-            margin-bottom: 6px;
+            background-color: #f4f6f8 !important;
+            padding: 6px 4px 8px 4px !important;
+            border-bottom: 1px solid #cbd5e1 !important;
+        }
+        body.sg-tam-ekran-liste-modu .main .block-container {
+            max-width: 100% !important;
+            width: 100% !important;
+            padding: 0 8px 5rem 8px !important;
+        }
+        body.sg-tam-ekran-liste-modu .main .block-container > div > div > div:not(:has(.sg-sabit-ust-kutu)):not(:has(.sg-tam-ekran-liste)):not(:has(.ozet-tablo-wrap)) {
+            display: none !important;
+        }
+        body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            width: 100vw !important;
+            z-index: 9999 !important;
+            padding: 6px 10px !important;
+            background-color: #f4f6f8 !important;
+            border-bottom: 1px solid #cbd5e1 !important;
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10) !important;
         }
         body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-            margin-top: 14px !important;
-            max-height: calc(100vh - 175px) !important;
+            margin-top: 10px !important;
+            max-height: calc(100vh - 66px) !important;
         }
+        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste > div:empty,
+        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste [data-testid="stVerticalBlock"] > div:empty,
+        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste [data-testid="stVerticalBlockBorderWrapper"]:empty,
+        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste .stMarkdown:has(div:empty),
+        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste div[data-testid="stMarkdownContainer"]:has(p:empty) {
+            display: none !important;
+            height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+        }
+
+        /* Genel buton stilleri */
         div.stButton > button[kind="primary"],
         div.stButton > button[data-testid="stBaseButton-primary"] {
             background-color: #164e63 !important;
@@ -1361,6 +1406,8 @@ def apply_styles():
             color: #94a3b8 !important;
             cursor: not-allowed !important;
         }
+
+        /* Özet tablo ve rozet */
         .ozet-tablo-wrap {
             width: 100%;
             overflow-x: auto;
@@ -1410,6 +1457,8 @@ def apply_styles():
             border-radius: 99px;
             white-space: nowrap;
         }
+
+        /* Kart ve kalem aksiyon butonları */
         div[data-testid="stHorizontalBlock"] div.stButton > button.kalem-btn-ozel,
         div[class*="st-key-kart_duzenle_"] button,
         div[class*="st-key-giris_klm_duzenle_"] button {
@@ -1421,156 +1470,38 @@ def apply_styles():
             height: 32px !important;
             font-size: 14px !important;
             line-height: 1 !important;
-            width: 100% !important;
             min-width: 34px !important;
+        }
+        div[class*="st-key-kart_duzenle_"] button {
+            width: 36px !important;
+            min-width: 36px !important;
+        }
+        div[class*="st-key-giris_klm_duzenle_"] button {
+            width: 100% !important;
         }
         div[class*="st-key-kart_duzenle_"] button:hover,
         div[class*="st-key-giris_klm_duzenle_"] button:hover {
             background-color: #e0f2fe !important;
             border-color: #0284c7 !important;
         }
-        div[class*="st-key-kart_duzenle_"],
+        div[class*="st-key-kart_duzenle_"] {
+            position: relative !important;
+            z-index: 5 !important;
+            width: 36px !important;
+            margin-left: auto !important;
+            margin-top: -112px !important;
+            margin-bottom: 78px !important;
+            display: flex !important;
+            justify-content: flex-end !important;
+            align-items: center !important;
+        }
         div[class*="st-key-giris_klm_duzenle_"] {
             display: flex !important;
             justify-content: flex-end !important;
             align-items: center !important;
         }
-        .sg-item-row {
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 8px 10px;
-            margin-bottom: 6px;
-            font-size: 12px;
-            color: #1e293b;
-            min-width: 0;
-            word-break: break-word;
-        }
-        div[data-testid="stTextInput"] input,
-        div[data-testid="stNumberInput"] input,
-        div[data-baseweb="select"] > div,
-        div[data-baseweb="select"] span,
-        label {
-            min-width: 0 !important;
-        }
-        div[data-baseweb="select"] span {
-            overflow: hidden !important;
-            text-overflow: ellipsis !important;
-        }
-        div[data-testid="stDateInput"] > div > div {
-            min-width: 0 !important;
-        }
-        div[data-testid="stDateInput"] input {
-            padding-left: 8px !important;
-            padding-right: 4px !important;
-            font-size: 12.5px !important;
-        }
-        @media screen and (max-width: 480px) {
-            .main .block-container {
-                padding-left: 6px !important;
-                padding-right: 6px !important;
-                padding-top: 8px !important;
-                padding-bottom: 5.5rem !important;
-            }
-            [data-testid="stHorizontalBlock"] {
-                display: flex !important;
-                flex-direction: row !important;
-                flex-wrap: nowrap !important;
-                align-items: flex-start !important;
-                gap: 4px !important;
-                width: 100% !important;
-            }
-            [data-testid="stHorizontalBlock"] > div {
-                flex: 1 1 0 !important;
-                min-width: 0 !important;
-            }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_genis_ekran_btn_"]),
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_tam_ekran_geri_"]) {
-                flex: 0 0 42px !important;
-                min-width: 42px !important;
-                max-width: 42px !important;
-                align-self: center !important;
-            }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]),
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_duzenle_"]) {
-                flex: 0 0 40px !important;
-                min-width: 40px !important;
-            }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_sil_"]) {
-                flex: 0 0 46px !important;
-                min-width: 46px !important;
-            }
-            div[data-testid="stDateInput"] input {
-                font-size: 12px !important;
-                padding-left: 6px !important;
-                padding-right: 2px !important;
-            }
-            .sg-hero-box {
-                padding: 11px 8px !important;
-                border-radius: 12px !important;
-            }
-            .sg-hero-lbl {
-                font-size: 9px !important;
-            }
-            .sg-hero-val {
-                font-size: 11.5px !important;
-            }
-            .sg-header-bar {
-                padding: 8px 10px !important;
-                font-size: 11px !important;
-            }
-            .sg-total-strip {
-                font-size: 11px !important;
-                padding: 8px 7px !important;
-            }
-            .sg-scroll-panel {
-                max-height: 470px !important;
-                padding: 6px !important;
-            }
-            .sg-tam-ekran-liste {
-                max-height: calc(100vh - 155px) !important;
-                padding: 6px !important;
-            }
-            .sg-sabit-ust-kutu {
-                padding-top: 20px !important;
-                margin-top: 8px !important;
-            }
-            body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-                margin-top: 14px !important;
-                max-height: calc(100vh - 175px) !important;
-            }
-            .kat-rozet {
-                font-size: 9px !important;
-                padding: 2px 6px !important;
-            }
-            .ozet-tablo {
-                min-width: 680px !important;
-                font-size: 10px !important;
-            }
-            .ozet-tablo th,
-            .ozet-tablo td {
-                padding: 5px 6px !important;
-            }
-            div[data-testid="stTextInput"] input,
-            div[data-testid="stNumberInput"] input,
-            div[data-baseweb="select"] > div {
-                font-size: 12px !important;
-            }
-            div.stButton > button:not(.kalem-btn-ozel) {
-                width: 100% !important;
-                min-width: 0 !important;
-                font-size: 10.5px !important;
-                padding: 6px 4px !important;
-                white-space: nowrap !important;
-            }
-            div[class*="st-key-giris_genis_ekran_btn_"] button,
-            div[class*="st-key-giris_tam_ekran_geri_"] button {
-                width: 38px !important;
-                min-width: 38px !important;
-                height: 38px !important;
-                min-height: 38px !important;
-            }
-        }
+
+        /* Geniş ekran / geri butonları */
         div[class*="st-key-giris_genis_ekran_btn_"] button {
             background-color: #ffffff !important;
             border: 2.5px solid #0f172a !important;
@@ -1582,7 +1513,7 @@ def apply_styles():
             min-height: 40px !important;
             padding: 0 !important;
             margin: 0 !important;
-            font-size: 20px !important;
+            font-size: 24px !important;
             font-weight: 900 !important;
             line-height: 1 !important;
             display: flex !important;
@@ -1630,10 +1561,145 @@ def apply_styles():
         div[class*="st-key-giris_tam_ekran_geri_"] button:active {
             transform: scale(0.95) !important;
         }
+
+        /* Kalem satırı ve form alanları */
+        .sg-item-row {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 8px 10px;
+            margin-bottom: 6px;
+            font-size: 12px;
+            color: #1e293b;
+            min-width: 0;
+            word-break: break-word;
+        }
+        div[data-testid="stTextInput"] input,
+        div[data-testid="stNumberInput"] input,
+        div[data-baseweb="select"] > div,
+        div[data-baseweb="select"] span,
+        label {
+            min-width: 0 !important;
+        }
+        div[data-baseweb="select"] span {
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }
+        div[data-testid="stDateInput"] > div > div {
+            min-width: 0 !important;
+        }
+        div[data-testid="stDateInput"] input {
+            padding: 0 4px 0 8px !important;
+            font-size: 12.5px !important;
+        }
+
+        /* Mobil düzenlemeler */
+        @media screen and (max-width: 480px) {
+            .main .block-container {
+                padding: 8px 6px 5.5rem 6px !important;
+            }
+            [data-testid="stHorizontalBlock"] {
+                display: flex !important;
+                flex-direction: row !important;
+                flex-wrap: nowrap !important;
+                align-items: flex-start !important;
+                gap: 4px !important;
+                width: 100% !important;
+            }
+            [data-testid="stHorizontalBlock"] > div {
+                flex: 1 1 0 !important;
+                min-width: 0 !important;
+            }
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_genis_ekran_btn_"]),
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_tam_ekran_geri_"]) {
+                flex: 0 0 42px !important;
+                min-width: 42px !important;
+                max-width: 42px !important;
+                align-self: center !important;
+            }
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]),
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_duzenle_"]) {
+                flex: 0 0 40px !important;
+                min-width: 40px !important;
+            }
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_sil_"]) {
+                flex: 0 0 46px !important;
+                min-width: 46px !important;
+            }
+            div[data-testid="stDateInput"] input {
+                font-size: 12px !important;
+                padding: 0 2px 0 6px !important;
+            }
+            .sg-hero-box {
+                padding: 11px 8px !important;
+                border-radius: 12px !important;
+            }
+            .sg-hero-lbl {
+                font-size: 9px !important;
+            }
+            .sg-hero-val {
+                font-size: 11.5px !important;
+            }
+            .sg-header-bar {
+                padding: 8px 10px !important;
+                font-size: 11px !important;
+            }
+            .sg-total-strip {
+                font-size: 11px !important;
+                padding: 8px 7px !important;
+            }
+            .sg-scroll-panel {
+                max-height: 470px !important;
+                padding: 6px !important;
+            }
+            .sg-tam-ekran-liste {
+                max-height: calc(100vh - 175px) !important;
+                padding: 6px !important;
+            }
+            body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
+                top: 0 !important;
+            }
+            body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
+                margin-top: 60px !important;
+                max-height: calc(100vh - 66px) !important;
+            }
+            .kat-rozet {
+                font-size: 9px !important;
+                padding: 2px 6px !important;
+            }
+            .ozet-tablo {
+                min-width: 680px !important;
+                font-size: 10px !important;
+            }
+            .ozet-tablo th,
+            .ozet-tablo td {
+                padding: 5px 6px !important;
+            }
+            div[data-testid="stTextInput"] input,
+            div[data-testid="stNumberInput"] input,
+            div[data-baseweb="select"] > div {
+                font-size: 12px !important;
+            }
+            div.stButton > button:not(.kalem-btn-ozel) {
+                width: 100% !important;
+                min-width: 0 !important;
+                font-size: 10.5px !important;
+                padding: 6px 4px !important;
+                white-space: nowrap !important;
+            }
+            div[class*="st-key-giris_genis_ekran_btn_"] button,
+            div[class*="st-key-giris_tam_ekran_geri_"] button {
+                width: 38px !important;
+                min-width: 38px !important;
+                height: 38px !important;
+                min-height: 38px !important;
+            }
+        }
         </style>
         """,
         unsafe_allow_html=True,
     )
+
 
 
 def _tarih_tr(iso_str):
@@ -1864,7 +1930,7 @@ def fatura_giris_ekrani_bileseni():
                 ust_col1, ust_col2 = st.columns([0.85, 5.15], gap="small", vertical_alignment="center")
                 with ust_col1:
                     if st.button(
-                        "←",
+                        "🡸",
                         type="secondary",
                         use_container_width=True,
                         key=f"giris_tam_ekran_geri_{rev}",
@@ -1894,7 +1960,7 @@ def fatura_giris_ekrani_bileseni():
                     )
                 with ust_satir_sag:
                     if st.button(
-                        "⤢",
+                        "🔲",
                         type="secondary",
                         use_container_width=True,
                         key=f"giris_genis_ekran_btn_{rev}",
@@ -1951,45 +2017,96 @@ def fatura_giris_ekrani_bileseni():
                 )
             ]
 
-        st.caption(f"Gösterilen kayıt: {len(filtrelenen)} (Toplam: {len(tum_belgeler)})")
+        if not tam_ekran_modu:
+            st.caption(f"Gösterilen kayıt: {len(filtrelenen)} (Toplam: {len(tum_belgeler)})")
 
         if not filtrelenen:
             st.info("Gösterilecek stok giriş belgesi bulunamadı.")
         elif gorunum_turu == "Mobil Kartlar":
-            kapsayici_sinif = "sg-tam-ekran-liste" if tam_ekran_modu else "sg-scroll-panel"
-            st.markdown(f'<div class="{kapsayici_sinif}">', unsafe_allow_html=True)
-            for b in filtrelenen:
-                b_id = int(b["id"])
-                cari_ad = baslik_harfleri_buyut(b.get("cari_unvan") or "Genel Tedarikçi")
-                belge_tur = b.get("belge_turu") or "Alış Faturası"
-                kdv_orani_b = float(b.get("kdv_orani") or 0.0)
-                ara_top_b = float(b.get("ara_toplam") or 0.0)
-                kdv_tut_b = float(b.get("kdv_tutari") or 0.0)
-                genel_top_b = float(b.get("genel_toplam") or 0.0)
+                    kapsayici_sinif = "sg-tam-ekran-liste" if tam_ekran_modu else "sg-scroll-panel"
+                    st.markdown(f'<div class="{kapsayici_sinif}">', unsafe_allow_html=True)
+                    for b in filtrelenen:
+                        b_id = int(b["id"])
+                        cari_ad = baslik_harfleri_buyut(b.get("cari_unvan") or "Genel Tedarikçi")
+                        belge_tur = b.get("belge_turu") or "Alış Faturası"
+                        kdv_orani_b = float(b.get("kdv_orani") or 0.0)
+                        ara_top_b = float(b.get("ara_toplam") or 0.0)
+                        kdv_tut_b = float(b.get("kdv_tutari") or 0.0)
+                        genel_top_b = float(b.get("genel_toplam") or 0.0)
 
-                kalem_satirlari_html = "".join(
-                    f"""<tr>
-    <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{baslik_harfleri_buyut(k['stok_adi'])}</td>
-    <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
-    <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
-    </tr>"""
-                    for k in (b.get("kalemler") or [])
-                ) or """<tr>
-    <td colspan="3" style="padding:8px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
-    </tr>"""
+                        kalem_satirlari_html = "".join(
+                            f"""<tr>
+            <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{baslik_harfleri_buyut(k['stok_adi'])}</td>
+            <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
+            <td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
+            </tr>"""
+                            for k in (b.get("kalemler") or [])
+                        ) or """<tr>
+            <td colspan="3" style="padding:8px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
+            </tr>"""
 
-                with st.container(border=True):
-                    kart_ust_sol, kart_ust_sag = st.columns([4.5, 1.0], gap="small")
-                    with kart_ust_sol:
                         st.markdown(
-                            f"""<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-    <span style="font-weight:700; font-size:14px; color:#0f172a;">{b['belge_no']}</span>
-    <span class="kat-rozet">{belge_tur}</span>
-    </div>
-    <div style="font-size:12px; color:#64748b; margin-top:2px;">{cari_ad} • {_tarih_tr(b['islem_tarihi'])}</div>""",
-                            unsafe_allow_html=True,
-                        )
-                    with kart_ust_sag:
+                                            f"""<div style="position:relative; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:10px 48px 10px 12px; margin-bottom:8px; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span style="font-weight:700; font-size:14px; color:#0f172a;">{b['belge_no']}</span>
+                            <span class="kat-rozet">{belge_tur}</span>
+                            </div>
+                            <div style="font-size:12px; color:#64748b; margin-top:2px;">{cari_ad} • {_tarih_tr(b['islem_tarihi'])}</div>
+                            <div style="font-size:12px; color:#334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:6px 0;">
+                            <span>📌 Durum: <strong>{b['durum']}</strong></span>
+                            <span>💰 Genel Toplam: <strong style="color:#0f766e;">₺ {format_tr(genel_top_b)}</strong></span>
+                            </div>
+                            <details style="border-top:1px solid #cbd5e1; padding-top:8px; margin-top:4px;">
+                            <summary style="list-style:none; cursor:pointer; font-size:12px; font-weight:700; color:#0f766e;">
+                            &gt; Detay &amp; İşlem
+                            </summary>
+                            <div style="margin-top:8px; background:#f4f8f9; border:1px solid #cce3e6; border-radius:10px; padding:10px; font-size:12px; color:#1e293b;">
+                            <div style="display:flex; justify-content:space-between; border-bottom:1px dashed #b2d3d8; padding-bottom:8px; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+                            <div>
+                            <div style="font-weight:700; color:#164e63; font-size:13px;">{belge_tur.upper()}</div>
+                            <div style="color:#475569; margin-top:2px;">Belge No: <strong>{b['belge_no']}</strong></div>
+                            <div style="color:#475569;">Cari: <strong>{cari_ad}</strong></div>
+                            </div>
+                            <div style="text-align:right;">
+                            <div style="color:#475569;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
+                            <div style="color:#0f766e; font-weight:700; margin-top:2px;">{b.get('durum') or 'STOK İŞLENDİ'}</div>
+                            </div>
+                            </div>
+                            <div style="overflow-x:auto; background:#ffffff; border:1px solid #cce3e6; border-radius:8px;">
+                            <table style="width:100%; border-collapse:collapse; font-size:11.5px;">
+                            <thead>
+                            <tr style="background:#164e63; color:#ffffff;">
+                            <th style="padding:6px 8px; text-align:left; color:#ffffff;">Ürün / Kalem</th>
+                            <th style="padding:6px 8px; text-align:right; color:#ffffff;">Miktar × Fiyat</th>
+                            <th style="padding:6px 8px; text-align:right; color:#ffffff;">Tutar</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            {kalem_satirlari_html}
+                            </tbody>
+                            </table>
+                            </div>
+                            <div style="margin-top:8px; display:flex; justify-content:flex-end;">
+                            <table style="width:240px; max-width:100%; border-collapse:collapse; font-size:12px; background:#ffffff; border:1px solid #cce3e6; border-radius:8px; overflow:hidden;">
+                            <tr>
+                            <td style="padding:4px 8px; text-align:left; color:#334155;">Ara Toplam</td>
+                            <td style="padding:4px 8px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
+                            </tr>
+                            <tr>
+                            <td style="padding:4px 8px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
+                            <td style="padding:4px 8px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
+                            </tr>
+                            <tr style="background:#dff2ef; border-top:1px solid #0f766e;">
+                            <td style="padding:5px 8px; text-align:left; font-weight:700; color:#164e63;">Genel Toplam</td>
+                            <td style="padding:5px 8px; text-align:right; font-weight:700; color:#164e63; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
+                            </tr>
+                            </table>
+                            </div>
+                            </div>
+                            </details>
+                            </div>""",
+                                            unsafe_allow_html=True,
+                                        )
                         st.button(
                             "✏️",
                             key=f"kart_duzenle_{b_id}_{rev}_{'tam' if tam_ekran_modu else 'norm'}",
@@ -1997,63 +2114,9 @@ def fatura_giris_ekrani_bileseni():
                             args=(b_id,),
                             help="Belgeyi düzenlemek için forma aktar",
                         )
-
-                    st.markdown(
-                        f"""<div style="font-size:12px; color:#334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:4px 0 6px 0;">
-    <span>📌 Durum: <strong>{b['durum']}</strong></span>
-    <span>💰 Genel Toplam: <strong style="color:#0f766e;">₺ {format_tr(genel_top_b)}</strong></span>
-    </div>
-    <details style="border-top:1px solid #cbd5e1; padding-top:8px; margin-top:4px;">
-    <summary style="list-style:none; cursor:pointer; font-size:12px; font-weight:700; color:#0f766e;">
-    &gt; Detay &amp; İşlem
-    </summary>
-    <div style="margin-top:8px; background:#f4f8f9; border:1px solid #cce3e6; border-radius:10px; padding:10px; font-size:12px; color:#1e293b;">
-    <div style="display:flex; justify-content:space-between; border-bottom:1px dashed #b2d3d8; padding-bottom:8px; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
-    <div>
-    <div style="font-weight:700; color:#164e63; font-size:13px;">{belge_tur.upper()}</div>
-    <div style="color:#475569; margin-top:2px;">Belge No: <strong>{b['belge_no']}</strong></div>
-    <div style="color:#475569;">Cari: <strong>{cari_ad}</strong></div>
-    </div>
-    <div style="text-align:right;">
-    <div style="color:#475569;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
-    <div style="color:#0f766e; font-weight:700; margin-top:2px;">{b.get('durum') or 'STOK İŞLENDİ'}</div>
-    </div>
-    </div>
-    <div style="overflow-x:auto; background:#ffffff; border:1px solid #cce3e6; border-radius:8px;">
-    <table style="width:100%; border-collapse:collapse; font-size:11.5px;">
-    <thead>
-    <tr style="background:#164e63; color:#ffffff;">
-    <th style="padding:6px 8px; text-align:left; color:#ffffff;">Ürün / Kalem</th>
-    <th style="padding:6px 8px; text-align:right; color:#ffffff;">Miktar × Fiyat</th>
-    <th style="padding:6px 8px; text-align:right; color:#ffffff;">Tutar</th>
-    </tr>
-    </thead>
-    <tbody>
-    {kalem_satirlari_html}
-    </tbody>
-    </table>
-    </div>
-    <div style="margin-top:8px; display:flex; justify-content:flex-end;">
-    <table style="width:240px; max-width:100%; border-collapse:collapse; font-size:12px; background:#ffffff; border:1px solid #cce3e6; border-radius:8px; overflow:hidden;">
-    <tr>
-    <td style="padding:4px 8px; text-align:left; color:#334155;">Ara Toplam</td>
-    <td style="padding:4px 8px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
-    </tr>
-    <tr>
-    <td style="padding:4px 8px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
-    <td style="padding:4px 8px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
-    </tr>
-    <tr style="background:#dff2ef; border-top:1px solid #0f766e;">
-    <td style="padding:5px 8px; text-align:left; font-weight:700; color:#164e63;">Genel Toplam</td>
-    <td style="padding:5px 8px; text-align:right; font-weight:700; color:#164e63; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
-    </tr>
-    </table>
-    </div>
-    </div>
-    </details>""",
-                        unsafe_allow_html=True,
-                    )
-            st.markdown("</div>", unsafe_allow_html=True)
+                    st.markdown("</div>", unsafe_allow_html=True)
+            
+##########################################################3
         else:
             satirlar_html = []
             for b in filtrelenen:
