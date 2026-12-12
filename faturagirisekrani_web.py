@@ -1837,7 +1837,11 @@ def fatura_giris_ekrani_bileseni():
                 return
 
             with st.container():
-                st.markdown('<div class="sg-sabit-ust-capaci"></div>', unsafe_allow_html=True)
+                st.markdown(
+                    '<div class="sg-sabit-ust-kutu">',
+                    unsafe_allow_html=True
+                )
+
                 if tam_ekran_modu:
                     ust_col1, ust_col2 = st.columns([0.85, 5.15], gap="small", vertical_alignment="center")
                     with ust_col1:
@@ -1880,6 +1884,10 @@ def fatura_giris_ekrani_bileseni():
                         ):
                             genis_ekrani_ac()
                             st.rerun()
+                        st.markdown(
+                            '</div>',
+                            unsafe_allow_html=True
+                        )
 
                 aktif_liste_arama = str(st.session_state.get("giris_liste_sonuc") or "").strip()
                 if aktif_liste_arama:
@@ -1904,6 +1912,11 @@ def fatura_giris_ekrani_bileseni():
                         ["Mobil Kartlar", "Özet Tablo"],
                         key=f"giris_gorunum_{rev}_{'tam' if tam_ekran_modu else 'norm'}",
                     )
+
+                st.markdown(
+                    '</div>',
+                    unsafe_allow_html=True
+                )
 
             filtrelenen = tum_belgeler
             if secilen_tur != "Tüm Türler":
