@@ -1287,7 +1287,7 @@ def apply_styles():
             word-break: break-word;
         }
         .sg-scroll-panel {
-            max-height: 460px;
+            max-height: 450px;
             overflow-y: auto;
             overflow-x: hidden;
             margin-top: 6px;
@@ -1302,9 +1302,9 @@ def apply_styles():
             top: 0;
             z-index: 9990;
             background: #f4f6f8;
-            padding: 8px 0 10px 0;
+            padding: 6px 0 8px 0;
             border-bottom: 1px solid #cbd5e1;
-            margin-bottom: 10px;
+            margin-bottom: 8px;
         }
         .sg-tam-ekran-liste {
             max-height: calc(100vh - 230px);
@@ -1315,6 +1315,15 @@ def apply_styles():
             background: #f8fafc;
             padding: 10px;
             -webkit-overflow-scrolling: touch;
+        }
+        div[data-testid="stVerticalBlock"]:has(> div.sg-sticky-marker) {
+            position: sticky !important;
+            top: 0 !important;
+            z-index: 990 !important;
+            background-color: #f4f6f8 !important;
+            padding-top: 4px !important;
+            padding-bottom: 6px !important;
+            border-bottom: 1px solid #cbd5e1 !important;
         }
         div.stButton > button[kind="primary"],
         div.stButton > button[data-testid="stBaseButton-primary"] {
@@ -1466,9 +1475,11 @@ def apply_styles():
                 flex: 1 1 0 !important;
                 min-width: 0 !important;
             }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_genis_ekran_btn_"]) {
-                flex: 0 0 44px !important;
-                min-width: 44px !important;
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_genis_ekran_btn_"]),
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_tam_ekran_geri_"]) {
+                flex: 0 0 42px !important;
+                min-width: 42px !important;
+                max-width: 42px !important;
                 align-self: center !important;
             }
             [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]),
@@ -1504,11 +1515,11 @@ def apply_styles():
                 padding: 8px 7px !important;
             }
             .sg-scroll-panel {
-                max-height: 380px !important;
+                max-height: 430px !important;
                 padding: 6px !important;
             }
             .sg-tam-ekran-liste {
-                max-height: calc(100vh - 210px) !important;
+                max-height: calc(100vh - 220px) !important;
                 padding: 6px !important;
             }
             .kat-rozet {
@@ -1535,12 +1546,12 @@ def apply_styles():
                 padding: 6px 4px !important;
                 white-space: nowrap !important;
             }
-            div[class*="st-key-giris_genis_ekran_btn_"] button {
+            div[class*="st-key-giris_genis_ekran_btn_"] button,
+            div[class*="st-key-giris_tam_ekran_geri_"] button {
                 width: 38px !important;
                 min-width: 38px !important;
                 height: 38px !important;
                 min-height: 38px !important;
-                font-size: 24px !important;
             }
         }
         div[class*="st-key-giris_genis_ekran_btn_"] button {
@@ -1826,75 +1837,74 @@ def fatura_giris_ekrani_bileseni():
             )
             return
 
-        if tam_ekran_modu:
-            st.markdown('<div class="sg-tam-ekran-header">', unsafe_allow_html=True)
-            ust_col1, ust_col2 = st.columns([0.85, 5.15], gap="small", vertical_alignment="center")
-            with ust_col1:
-                if st.button(
-                    "🡸",
-                    type="secondary",
-                    use_container_width=True,
-                    key=f"giris_tam_ekran_geri_{rev}",
-                    help="Geri Dön",
-                ):
-                    genis_ekrani_sifirla()
-                    st.rerun()
-            with ust_col2:
-                st.text_input(
-                    "Ara",
-                    placeholder="🔍",
-                    label_visibility="collapsed",
-                    key=f"giris_arama_tam_{rev}",
-                    on_change=_on_liste_enter,
-                    args=(f"giris_arama_tam_{rev}",),
-                )
-            st.markdown("</div>", unsafe_allow_html=True)
-                    
-        else:
-            ust_satir_sol, ust_satir_sag = st.columns([4.4, 0.8], gap="small", vertical_alignment="center")
-            with ust_satir_sol:
-                st.text_input(
-                    "Ara",
-                    placeholder="🔍",
-                    label_visibility="collapsed",
-                    key=f"giris_arama_{rev}",
-                    on_change=_on_liste_enter,
-                    args=(f"giris_arama_{rev}",),
-                )
-            with ust_satir_sag:
-                if st.button(
-                    "🔲",
-                    type="secondary",
-                    use_container_width=True,
-                    key=f"giris_genis_ekran_btn_{rev}",
-                    help="Geniş ekranda aç",
-                ):
-                    genis_ekrani_ac()
-                    st.rerun()
+        with st.container():
+            st.markdown('<div class="sg-sticky-marker"></div>', unsafe_allow_html=True)
+            if tam_ekran_modu:
+                ust_col1, ust_col2 = st.columns([0.85, 5.15], gap="small", vertical_alignment="center")
+                with ust_col1:
+                    if st.button(
+                        "←",
+                        type="secondary",
+                        use_container_width=True,
+                        key=f"giris_tam_ekran_geri_{rev}",
+                        help="Geri Dön",
+                    ):
+                        genis_ekrani_sifirla()
+                        st.rerun()
+                with ust_col2:
+                    st.text_input(
+                        "Ara",
+                        placeholder="🔍",
+                        label_visibility="collapsed",
+                        key=f"giris_arama_tam_{rev}",
+                        on_change=_on_liste_enter,
+                        args=(f"giris_arama_tam_{rev}",),
+                    )
+            else:
+                ust_satir_sol, ust_satir_sag = st.columns([4.4, 0.8], gap="small", vertical_alignment="center")
+                with ust_satir_sol:
+                    st.text_input(
+                        "Ara",
+                        placeholder="🔍",
+                        label_visibility="collapsed",
+                        key=f"giris_arama_{rev}",
+                        on_change=_on_liste_enter,
+                        args=(f"giris_arama_{rev}",),
+                    )
+                with ust_satir_sag:
+                    if st.button(
+                        "🔲",
+                        type="secondary",
+                        use_container_width=True,
+                        key=f"giris_genis_ekran_btn_{rev}",
+                        help="Geniş ekranda aç",
+                    ):
+                        genis_ekrani_ac()
+                        st.rerun()
 
-        aktif_liste_arama = str(st.session_state.get("giris_liste_sonuc") or "").strip()
-        if aktif_liste_arama:
-            f_col1, f_col2 = st.columns([4.2, 1.2], gap="small")
-            with f_col1:
-                st.caption(f"Filtre: **{aktif_liste_arama}**")
-            with f_col2:
-                if st.button("Temizle", key=f"giris_filtre_sifirla_{rev}", use_container_width=True):
-                    st.session_state["giris_liste_sonuc"] = ""
-                    st.rerun()
+            aktif_liste_arama = str(st.session_state.get("giris_liste_sonuc") or "").strip()
+            if aktif_liste_arama:
+                f_col1, f_col2 = st.columns([4.2, 1.2], gap="small")
+                with f_col1:
+                    st.caption(f"Filtre: **{aktif_liste_arama}**")
+                with f_col2:
+                    if st.button("Temizle", key=f"giris_filtre_sifirla_{rev}", use_container_width=True):
+                        st.session_state["giris_liste_sonuc"] = ""
+                        st.rerun()
 
-        filtre_col1, filtre_col2 = st.columns(2, gap="small")
-        with filtre_col1:
-            secilen_tur = st.selectbox(
-                "Belge Türü",
-                ["Tüm Türler", "İrsaliye", "Alış Faturası"],
-                key=f"giris_tur_filtre_{rev}_{'tam' if tam_ekran_modu else 'norm'}",
-            )
-        with filtre_col2:
-            gorunum_turu = st.selectbox(
-                "Görünüm Türü",
-                ["Mobil Kartlar", "Özet Tablo"],
-                key=f"giris_gorunum_{rev}_{'tam' if tam_ekran_modu else 'norm'}",
-            )
+            filtre_col1, filtre_col2 = st.columns(2, gap="small")
+            with filtre_col1:
+                secilen_tur = st.selectbox(
+                    "Belge Türü",
+                    ["Tüm Türler", "İrsaliye", "Alış Faturası"],
+                    key=f"giris_tur_filtre_{rev}_{'tam' if tam_ekran_modu else 'norm'}",
+                )
+            with filtre_col2:
+                gorunum_turu = st.selectbox(
+                    "Görünüm Türü",
+                    ["Mobil Kartlar", "Özet Tablo"],
+                    key=f"giris_gorunum_{rev}_{'tam' if tam_ekran_modu else 'norm'}",
+                )
 
         filtrelenen = tum_belgeler
         if secilen_tur != "Tüm Türler":
