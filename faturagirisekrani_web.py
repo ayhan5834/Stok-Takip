@@ -2180,6 +2180,7 @@ def fatura_giris_ekrani_bileseni():
                 key=k_islem_tar,
             )
 
+
         cariler = get_cariler()
         stoklar = get_stoklar()
 
