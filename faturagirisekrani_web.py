@@ -849,6 +849,24 @@ def apply_styles():
             overflow: hidden !important;
             text-overflow: ellipsis !important;
         }
+        div[data-testid="stDateInput"] > div > div {
+            min-width: 0 !important;
+        }
+        div[data-testid="stDateInput"] input {
+            padding-left: 6px !important;
+            padding-right: 2px !important;
+            font-size: 12px !important;
+            letter-spacing: -0.3px !important;
+        }
+        @media screen and (max-width: 480px) {
+            div[data-testid="stDateInput"] input {
+                font-size: 10.5px !important;
+                padding-left: 4px !important;
+                padding-right: 0px !important;
+                letter-spacing: -0.5px !important;
+            }
+        }
+        
         @media screen and (max-width: 480px) {
             .main .block-container {
                 padding-left: 6px !important;
