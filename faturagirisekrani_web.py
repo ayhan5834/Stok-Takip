@@ -725,17 +725,6 @@ def genis_ekran_liste_koprusu_aktif_et(genis_ekran_aktif: bool):
                     doc.body.classList.remove("sg-tam-ekran-liste-modu");
                 }}
 
-                doc.querySelectorAll(".sg-sabit-ust-kutu").forEach(sabitIc => {{
-                    const ustBlok = sabitIc.closest('div[data-testid="stVerticalBlock"]');
-                    if (ustBlok && ustBlok !== sabitIc) {{
-                        if (tamAktif) {{
-                            ustBlok.classList.add("sg-sabit-ust-kutu");
-                        }} else {{
-                            ustBlok.classList.remove("sg-sabit-ust-kutu");
-                        }}
-                    }}
-                }});
-
                 const expanders = Array.from(doc.querySelectorAll('div[data-testid="stExpander"]'));
                 const listeExp = expanders.find(el =>
                     (el.textContent || "").includes("Stok Giriş Listesi")
@@ -1316,13 +1305,14 @@ def apply_styles():
             -webkit-overflow-scrolling: touch;
         }
         .sg-tam-ekran-liste {
-            max-height: calc(100vh - 235px);
+            max-height: calc(100vh - 150px);
             overflow-y: auto;
             overflow-x: hidden;
+            margin-top: 14px;
             border: 1px solid #cbd5e1;
             border-radius: 12px;
             background: #f8fafc;
-            padding: 10px;
+            padding: 8px 10px;
             -webkit-overflow-scrolling: touch;
         }
         .sg-sabit-filtre-kutu {
@@ -1334,25 +1324,15 @@ def apply_styles():
             box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
         }
         .sg-sabit-ust-kutu {
-            background-color: #f4f6f8 !important;
-            padding: 6px 4px 8px 4px !important;
-            border-bottom: 1px solid #cbd5e1 !important;
-        }
-        body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
-            position: fixed !important;
-            top: 0 !important;
-            left: 0 !important;
-            right: 0 !important;
-            width: 100vw !important;
-            z-index: 9999 !important;
-            padding: 8px 10px !important;
-            background-color: #f4f6f8 !important;
-            border-bottom: 1px solid #cbd5e1 !important;
-            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10) !important;
+            background-color: #f4f6f8;
+            padding: 18px 4px 8px 4px;
+            border-bottom: 1px solid #cbd5e1;
+            margin-top: 6px;
+            margin-bottom: 6px;
         }
         body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-            margin-top: 108px !important;
-            max-height: calc(100vh - 135px) !important;
+            margin-top: 14px !important;
+            max-height: calc(100vh - 175px) !important;
         }
         div.stButton > button[kind="primary"],
         div.stButton > button[data-testid="stBaseButton-primary"] {
@@ -1548,12 +1528,16 @@ def apply_styles():
                 padding: 6px !important;
             }
             .sg-tam-ekran-liste {
-                max-height: calc(100vh - 230px) !important;
+                max-height: calc(100vh - 155px) !important;
                 padding: 6px !important;
             }
+            .sg-sabit-ust-kutu {
+                padding-top: 20px !important;
+                margin-top: 8px !important;
+            }
             body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-                margin-top: 104px !important;
-                max-height: calc(100vh - 128px) !important;
+                margin-top: 14px !important;
+                max-height: calc(100vh - 175px) !important;
             }
             .kat-rozet {
                 font-size: 9px !important;
@@ -1598,7 +1582,7 @@ def apply_styles():
             min-height: 40px !important;
             padding: 0 !important;
             margin: 0 !important;
-            font-size: 24px !important;
+            font-size: 20px !important;
             font-weight: 900 !important;
             line-height: 1 !important;
             display: flex !important;
@@ -1880,7 +1864,7 @@ def fatura_giris_ekrani_bileseni():
                 ust_col1, ust_col2 = st.columns([0.85, 5.15], gap="small", vertical_alignment="center")
                 with ust_col1:
                     if st.button(
-                        "🡸",
+                        "←",
                         type="secondary",
                         use_container_width=True,
                         key=f"giris_tam_ekran_geri_{rev}",
@@ -1910,7 +1894,7 @@ def fatura_giris_ekrani_bileseni():
                     )
                 with ust_satir_sag:
                     if st.button(
-                        "🔲",
+                        "⤢",
                         type="secondary",
                         use_container_width=True,
                         key=f"giris_genis_ekran_btn_{rev}",
@@ -2090,7 +2074,7 @@ def fatura_giris_ekrani_bileseni():
                     f"<td class=\"num-col\"><strong>₺ {format_tr(b.get('genel_toplam', 0.0))}</strong></td>"
                     f"</tr>"
                 )
-            tablo_yuksekligi = "calc(100vh - 260px)" if tam_ekran_modu else "420px"
+            tablo_yuksekligi = "calc(100vh - 200px)" if tam_ekran_modu else "420px"
             st.markdown(
                 f"""<div class="ozet-tablo-wrap" style="max-height:{tablo_yuksekligi}; overflow-y:auto;">
 <table class="ozet-tablo">
