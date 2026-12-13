@@ -247,159 +247,60 @@ def kamera_ve_karekod_okuyucu_bileseni():
     components.html(
         r"""
         <script>
-        (function() {
+        (() => {
             const doc = window.parent.document;
-            let okuyucu = null;
+            const win = doc.defaultView || window.parent;
+
+            if (!win || !doc.body) return;
+
             let gizliDosya = null;
             let gizliCanvas = null;
-            let jsQrYukleniyor = false;
-            let ocrYukleniyor = false;
+            let analizDevamEdiyor = false;
 
-            if ("BarcodeDetector" in window) {
-                try {
-                    okuyucu = new window.BarcodeDetector({
-                        formats: ["qr_code", "data_matrix", "pdf417", "aztec", "code_128", "ean_13"]
-                    });
-                } catch (_) {
-                    okuyucu = null;
-                }
-            }
-
-            function jsQrYukle(cb) {
-                if (window.jsQR) {
-                    if (cb) cb(window.jsQR);
-                    return;
-                }
-                if (jsQrYukleniyor) {
-                    setTimeout(() => jsQrYukle(cb), 200);
-                    return;
-                }
-                jsQrYukleniyor = true;
-                const s = doc.createElement("script");
-                s.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js";
-                s.onload = () => {
-                    jsQrYukleniyor = false;
-                    if (cb) cb(window.jsQR);
-                };
-                s.onerror = () => {
-                    jsQrYukleniyor = false;
-                    if (cb) cb(null);
-                };
-                doc.head.appendChild(s);
-            }
-
-            function ocrYukle(cb) {
-                if (window.Tesseract) {
-                    if (cb) cb(window.Tesseract);
-                    return;
-                }
-                if (ocrYukleniyor) {
-                    setTimeout(() => ocrYukle(cb), 250);
-                    return;
-                }
-                ocrYukleniyor = true;
-                const s = doc.createElement("script");
-                s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-                s.onload = () => {
-                    ocrYukleniyor = false;
-                    if (cb) cb(window.Tesseract);
-                };
-                s.onerror = () => {
-                    ocrYukleniyor = false;
-                    if (cb) cb(null);
-                };
-                doc.head.appendChild(s);
-            }
-
-            function nativeDegerYaz(input, deger) {
-                if (!input || deger === undefined || deger === null) return false;
-                const metin = String(deger).trim();
-                if (!metin) return false;
-                const proto = window.HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-                if (setter) {
-                    setter.call(input, metin);
-                } else {
-                    input.value = metin;
-                }
-                if (input._valueTracker) {
-                    input._valueTracker.setValue("");
-                }
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-                input.dispatchEvent(new Event("change", { bubbles: true }));
-                return true;
-            }
-
-            function etiketliKutuBul(etiketParca) {
-                let hedef = null;
-                doc.querySelectorAll('div[data-testid="stTextInput"]').forEach(wrap => {
-                    if (hedef) return;
-                    const lbl = wrap.querySelector("label");
-                    const inp = wrap.querySelector("input");
-                    if (lbl && inp && lbl.textContent.includes(etiketParca)) {
-                        hedef = inp;
-                    }
-                });
-                return hedef;
-            }
-
-            function birimSeciminiGuncelle(birimAdi) {
-                if (!birimAdi) return false;
-                let guncellendi = false;
-                doc.querySelectorAll('div[data-baseweb="select"]').forEach(sel => {
-                    const wrap = sel.closest('div[data-testid="stSelectbox"]');
-                    const lbl = wrap ? wrap.querySelector("label") : null;
-                    if (!lbl || !lbl.textContent.includes("Birim")) return;
-                    const gosterge = sel.querySelector("span");
-                    if (gosterge && gosterge.textContent.trim() !== birimAdi) {
-                        sel.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-                        setTimeout(() => {
-                            doc.querySelectorAll('li[role="option"]').forEach(opt => {
-                                if (opt.textContent.trim() === birimAdi) {
-                                    opt.click();
-                                }
-                            });
-                        }, 60);
-                        guncellendi = true;
-                    }
-                });
-                return guncellendi;
-            }
-
-            function birimNormalizeEt(hamBirim) {
-                const low = String(hamBirim || "")
+            function normalize(str) {
+                return String(str || "")
                     .replace(/İ/g, "i")
                     .replace(/I/g, "ı")
-                    .toLowerCase()
+                    .toLocaleLowerCase("tr-TR")
+                    .replace(/\s+/g, " ")
                     .trim();
-                if (!low) return "";
-                if (low.includes("mtul") || low.includes("mtül") || low.includes("mdul") || low.includes("mdül") || low.includes("mt") || low.includes("md")) return "mtül";
-                if (low.includes("m2") || low.includes("m²")) return "m²";
-                if (low.includes("m3") || low.includes("m³")) return "m³";
-                if (low.includes("adet")) return "Adet";
-                if (low.includes("kg")) return "Kg";
-                if (low.includes("litre") || low === "lt") return "Litre";
-                if (low.includes("paket")) return "Paket";
-                if (low.includes("kutu")) return "Kutu";
-                if (low.includes("metre")) return "Metre";
-                return "";
             }
 
             function durumBildir(mesaj, renk = "#0f766e") {
                 let rozet = doc.getElementById("qr-anlik-bildirim");
+
                 if (!rozet) {
                     rozet = doc.createElement("div");
                     rozet.id = "qr-anlik-bildirim";
-                    rozet.style.cssText = "position:fixed; top:12px; left:50%; transform:translateX(-50%); z-index:999999; padding:8px 14px; border-radius:10px; color:#ffffff; font-size:12px; font-weight:700; box-shadow:0 8px 24px rgba(15,23,42,0.28); max-width:92vw; text-align:center;";
+
+                    rozet.style.cssText = `
+                        position:fixed;
+                        top:12px;
+                        left:50%;
+                        transform:translateX(-50%);
+                        z-index:9999999;
+                        padding:10px 16px;
+                        border-radius:10px;
+                        color:white;
+                        font-size:13px;
+                        font-weight:700;
+                        box-shadow:0 5px 20px rgba(0,0,0,.25);
+                        max-width:92vw;
+                        text-align:center;
+                    `;
+
                     doc.body.appendChild(rozet);
                 }
+
                 rozet.style.background = renk;
                 rozet.textContent = mesaj;
                 rozet.style.display = "block";
+
                 clearTimeout(rozet._timer);
-                rozet._timer = setTimeout(() => {
+
+                rozet._timer = win.setTimeout(() => {
                     rozet.style.display = "none";
-                }, 4000);
+                }, 4500);
             }
 
             function trBaslik(str) {
@@ -407,17 +308,220 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     .trim()
                     .split(/\s+/)
                     .filter(Boolean)
-                    .map(w => {
-                        const low = w.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
+                    .map(kelime => {
+                        const low = kelime
+                            .replace(/İ/g, "i")
+                            .replace(/I/g, "ı")
+                            .toLocaleLowerCase("tr-TR");
                         const ilk = low.charAt(0);
-                        const ilkBuyuk = ilk === "i" ? "İ" : (ilk === "ı" ? "I" : ilk.toLocaleUpperCase("tr-TR"));
+                        const ilkBuyuk = ilk === "i"
+                            ? "İ"
+                            : (ilk === "ı" ? "I" : ilk.toLocaleUpperCase("tr-TR"));
                         return ilkBuyuk + low.slice(1);
                     })
                     .join(" ");
             }
 
+            function etiketliKutuBul(etiketParca) {
+                let hedef = null;
+                const aranan = normalize(etiketParca);
+
+                doc.querySelectorAll(
+                    'div[data-testid="stTextInput"]'
+                ).forEach(wrap => {
+                    if (hedef) return;
+
+                    const lbl = wrap.querySelector("label");
+                    const inp = wrap.querySelector("input");
+
+                    if (
+                        lbl &&
+                        inp &&
+                        normalize(lbl.textContent).includes(aranan)
+                    ) {
+                        hedef = inp;
+                    }
+                });
+
+                return hedef;
+            }
+
+            function nativeDegerYaz(input, deger) {
+                if (!input || deger === undefined || deger === null) {
+                    return false;
+                }
+
+                const metin = String(deger).trim();
+
+                if (!metin || input.disabled) return false;
+
+                const inputWindow = input.ownerDocument.defaultView || win;
+                const proto = inputWindow.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(
+                    proto,
+                    "value"
+                )?.set;
+
+                if (setter) {
+                    setter.call(input, metin);
+                } else {
+                    input.value = metin;
+                }
+
+                if (input._valueTracker) {
+                    input._valueTracker.setValue("");
+                }
+
+                input.dispatchEvent(
+                    new inputWindow.Event("input", {
+                        bubbles: true
+                    })
+                );
+
+                input.dispatchEvent(
+                    new inputWindow.Event("change", {
+                        bubbles: true
+                    })
+                );
+
+                return true;
+            }
+
+            function birimNormalizeEt(birim) {
+                const low = normalize(birim)
+                    .replace(/ı/g, "i")
+                    .replace(/ü/g, "u")
+                    .replace(/²/g, "2")
+                    .replace(/³/g, "3");
+
+                if (/^(mtul|mdul|mt|md)$/.test(low)) {
+                    return "mtül";
+                }
+
+                if (low === "m2") return "m²";
+                if (low === "m3") return "m³";
+
+                if (low.includes("adet")) return "Adet";
+                if (low === "kg") return "Kg";
+                if (low.includes("litre") || low === "lt") {
+                    return "Litre";
+                }
+
+                if (low.includes("paket")) return "Paket";
+                if (low.includes("kutu")) return "Kutu";
+                if (low.includes("metre")) return "Metre";
+
+                return "";
+            }
+
+            function birimSeciminiGuncelle(birimAdi) {
+                if (!birimAdi) return false;
+
+                const hedefler = [];
+
+                doc.querySelectorAll(
+                    'div[data-baseweb="select"]'
+                ).forEach(sel => {
+                    const wrap = sel.closest(
+                        'div[data-testid="stSelectbox"]'
+                    );
+
+                    const lbl = wrap
+                        ? wrap.querySelector("label")
+                        : null;
+
+                    if (
+                        lbl &&
+                        normalize(lbl.textContent).includes("birim")
+                    ) {
+                        hedefler.push(sel);
+                    }
+                });
+
+                if (!hedefler.length) return false;
+
+                const sel = hedefler[0];
+                const mevcut = normalize(sel.textContent);
+
+                if (mevcut === normalize(birimAdi)) return true;
+
+                sel.dispatchEvent(
+                    new win.MouseEvent("mousedown", {
+                        bubbles: true
+                    })
+                );
+
+                win.setTimeout(() => {
+                    const secenekler = doc.querySelectorAll(
+                        '[role="option"]'
+                    );
+
+                    secenekler.forEach(opt => {
+                        if (
+                            normalize(opt.textContent) ===
+                            normalize(birimAdi)
+                        ) {
+                            opt.click();
+                        }
+                    });
+                }, 250);
+
+                return true;
+            }
+
+            function kutuphaneYukle(url, globalAd) {
+                return new Promise(resolve => {
+                    const bulGlobal = () => win[globalAd] || window[globalAd] || null;
+                    const mevcut = bulGlobal();
+                    if (mevcut) {
+                        resolve(mevcut);
+                        return;
+                    }
+
+                    const id = "qr-lib-" + globalAd;
+
+                    let script = doc.getElementById(id);
+
+                    if (!script) {
+                        script = doc.createElement("script");
+                        script.id = id;
+                        script.src = url;
+                        script.async = true;
+                        doc.head.appendChild(script);
+                    }
+
+                    let tamamlandi = false;
+
+                    const bitir = () => {
+                        if (tamamlandi) return;
+                        tamamlandi = true;
+                        resolve(bulGlobal());
+                    };
+
+                    script.addEventListener("load", bitir, { once: true });
+                    script.addEventListener("error", bitir, { once: true });
+
+                    win.setTimeout(bitir, 25000);
+                });
+            }
+
+            function jsQrYukle() {
+                return kutuphaneYukle(
+                    "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js",
+                    "jsQR"
+                );
+            }
+
+            function ocrYukle() {
+                return kutuphaneYukle(
+                    "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js",
+                    "Tesseract"
+                );
+            }
+
             function veriyiFormKutularinaAktar(hamMetin) {
                 const metin = String(hamMetin || "").trim();
+
                 if (!metin) return false;
 
                 const belgeInp = etiketliKutuBul("Fiş / Fatura No");
@@ -427,79 +531,127 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 const fiyatInp = etiketliKutuBul("Alış Fiyat");
                 const kdvInp = etiketliKutuBul("KDV");
 
+                let aktarildi = false;
                 let jsonObj = null;
-                if (metin.startsWith("{") && metin.endsWith("}")) {
-                    try {
-                        jsonObj = JSON.parse(metin);
-                    } catch (_) {
-                        jsonObj = null;
+
+                try {
+                    const aday = JSON.parse(metin);
+
+                    if (aday && typeof aday === "object") {
+                        jsonObj = aday;
                     }
+                } catch (_) {}
+
+                if (jsonObj) {
+                    const alanYaz = (input, deger) => {
+                        if (deger !== undefined && deger !== null &&
+                            String(deger).trim() !== "") {
+                            if (nativeDegerYaz(input, deger)) {
+                                aktarildi = true;
+                            }
+                        }
+                    };
+
+                    alanYaz(
+                        belgeInp,
+                        jsonObj.belgeNo ||
+                        jsonObj.faturaNo ||
+                        jsonObj.ettn ||
+                        jsonObj.no
+                    );
+
+                    alanYaz(
+                        cariInp,
+                        jsonObj.tedarikci ||
+                        jsonObj.satici ||
+                        jsonObj.cari ||
+                        jsonObj.unvan
+                    );
+
+                    alanYaz(
+                        urunInp,
+                        jsonObj.urun ||
+                        jsonObj.urunAdi ||
+                        jsonObj.malzeme
+                    );
+
+                    alanYaz(miktarInp, jsonObj.miktar);
+                    alanYaz(fiyatInp, jsonObj.birimFiyat);
+                    alanYaz(kdvInp, jsonObj.kdvOrani);
                 }
 
-                let aktarildi = false;
-
-                if (jsonObj && typeof jsonObj === "object") {
-                    const bNo = jsonObj.belgeNo || jsonObj.faturaNo || jsonObj.ettn || jsonObj.no || "";
-                    if (bNo && belgeInp && nativeDegerYaz(belgeInp, String(bNo).trim().toUpperCase())) {
-                        aktarildi = true;
+                const desenler = [
+                    {
+                        input: belgeInp,
+                        regex: /(?:ettn|belge\s*no|fatura\s*no|fatura\s*numaras[ıi]|fiş\s*no|fis\s*no|irsaliye\s*no)\s*[:=\-#]?\s*([A-Z0-9\-_/]{4,30})/i,
+                        upper: true
+                    },
+                    {
+                        input: cariInp,
+                        regex: /(?:unvan|tedarikçi|tedarikci|cari|firma|satıcı|satici)\s*[:=]\s*([^\n|;]+)/i
+                    },
+                    {
+                        input: urunInp,
+                        regex: /(?:ürün|urun|kalem|malzeme|stok|hizmet)\s*[:=]\s*([^\n|;]+)/i
+                    },
+                    {
+                        input: miktarInp,
+                        regex: /(?:miktar)\s*[:=]?\s*([0-9.,]+)/i
+                    },
+                    {
+                        input: fiyatInp,
+                        regex: /(?:birim\s*fiyat|alış\s*fiyat|alis\s*fiyat|fiyat)\s*[:=]?\s*([0-9.,]+)/i
+                    },
+                    {
+                        input: kdvInp,
+                        regex: /(?:kdv\s*oran[ıi]?|kdv)\s*[:=%]?\s*(\d{1,2})/i
                     }
-                    const kdvTutar = Number(jsonObj.kdvTutari ?? jsonObj.hesaplananKdv ?? NaN);
-                    const malTop = Number(jsonObj.malHizmetToplamTutari ?? jsonObj.araToplam ?? NaN);
-                    if (!Number.isNaN(kdvTutar) && !Number.isNaN(malTop) && malTop > 0 && kdvInp) {
-                        const oran = Math.round((kdvTutar / malTop) * 100);
-                        if (oran > 0 && oran <= 99 && nativeDegerYaz(kdvInp, String(oran))) {
+                ];
+
+                desenler.forEach(item => {
+                    if (!item.input) return;
+
+                    const sonuc = metin.match(item.regex);
+
+                    if (sonuc && sonuc[1]) {
+                        let deger = sonuc[1].trim();
+
+                        if (item.upper) {
+                            deger = deger.toUpperCase();
+                        }
+
+                        if (nativeDegerYaz(item.input, deger)) {
                             aktarildi = true;
                         }
                     }
-                }
+                });
 
-                const belgeEslesme = metin.match(/(?:ettn|belge\s*no|fatura\s*no|fatura\s*numaras[ıi]|fis\s*no|fiş\s*no|irsaliye\s*no|no)\s*[:=\-#]?\s*([A-Z0-9\-_/]{4,25})/i);
-                if (belgeEslesme && belgeInp && nativeDegerYaz(belgeInp, belgeEslesme[1].trim().toUpperCase())) {
-                    aktarildi = true;
-                } else if (!aktarildi && belgeInp) {
-                    const kodEslesme = metin.toUpperCase().match(/\b([A-Z]{2,5}\d{4}[A-Z0-9\-]{3,18})\b/);
-                    if (kodEslesme && nativeDegerYaz(belgeInp, kodEslesme[1].trim())) {
-                        aktarildi = true;
+                if (!aktarildi && belgeInp) {
+                    const kod = metin.toUpperCase().match(
+                        /\b[A-Z]{2,5}\d{4,}[A-Z0-9\-_/]*\b/
+                    );
+
+                    if (kod) {
+                        aktarildi = nativeDegerYaz(
+                            belgeInp,
+                            kod[0]
+                        );
                     }
                 }
 
-                const cariEslesme = metin.match(/(?:unvan|tedarikci|tedarikçi|cari|firma|satici|satıcı)\s*[:=]\s*([^\n|;]+)/i);
-                if (cariEslesme && cariInp && nativeDegerYaz(cariInp, trBaslik(cariEslesme[1].trim()))) {
-                    aktarildi = true;
-                }
-
-                const urunEslesme = metin.match(/(?:urun|ürün|kalem|malzeme|stok|hizmet\s*\/\s*ürün|hizmet\s*\/\s*urun)\s*[:=]\s*([^\n|;]+)/i);
-                if (urunEslesme && urunInp && nativeDegerYaz(urunInp, trBaslik(urunEslesme[1].trim()))) {
-                    aktarildi = true;
-                }
-
-                const miktarEslesme = metin.match(/(?:miktar|m2|m²|mtul|mtül|adet|kg)\s*[:=]\s*([0-9.,]+)/i);
-                if (miktarEslesme && miktarInp && nativeDegerYaz(miktarInp, miktarEslesme[1].trim())) {
-                    aktarildi = true;
-                }
-
-                const tutarEslesme = metin.match(/(?:genel\s*toplam|odenecek|ödenecek|birim\s*fiyat|tutar|fiyat)\s*[:=]\s*([0-9.,]+)/i);
-                if (tutarEslesme && fiyatInp && nativeDegerYaz(fiyatInp, tutarEslesme[1].trim())) {
-                    aktarildi = true;
-                }
-
-                const kdvEslesme = metin.match(/(?:kdv|kdv\s*oran[ıi]?)\s*[:=%]?\s*(\d{1,2})/i);
-                if (kdvEslesme && kdvInp && nativeDegerYaz(kdvInp, kdvEslesme[1].trim())) {
-                    aktarildi = true;
-                }
-
-                if (!aktarildi && belgeInp && nativeDegerYaz(belgeInp, metin.slice(0, 30))) {
-                    aktarildi = true;
-                }
-
                 if (aktarildi) {
-                    durumBildir("QR okundu ve ilgili kutulara yazıldı.", "#0f766e");
+                    durumBildir(
+                        "QR / Barkod okundu. Bilgiler aktarıldı.",
+                        "#0f766e"
+                    );
                 }
+
                 return aktarildi;
             }
 
-            function resimMetnindenAlanlariAyikla(hamOcrMetni) {
-                const metin = String(hamOcrMetni || "").trim();
+            function resimMetnindenAlanlariAyikla(hamMetin) {
+                const metin = String(hamMetin || "").trim();
+
                 if (!metin) return false;
 
                 const belgeInp = etiketliKutuBul("Fiş / Fatura No");
@@ -511,11 +663,25 @@ def kamera_ve_karekod_okuyucu_bileseni():
 
                 let yazildi = false;
 
-                const faturaNoMatch =
-                    metin.match(/(?:Fatura\s*Numaras[ıi]|Fatura\s*No|Belge\s*No|Fiş\s*No|Fis\s*No)\s*[:\-]?\s*([A-Z0-9]{4,22})/i) ||
-                    metin.toUpperCase().match(/\b([A-Z]{2,4}\d{10,18})\b/);
-                if (faturaNoMatch && belgeInp && nativeDegerYaz(belgeInp, faturaNoMatch[1].trim().toUpperCase())) {
-                    yazildi = true;
+                function yaz(input, deger) {
+                    if (
+                        input &&
+                        deger !== undefined &&
+                        deger !== null &&
+                        String(deger).trim()
+                    ) {
+                        if (nativeDegerYaz(input, deger)) {
+                            yazildi = true;
+                        }
+                    }
+                }
+
+                const faturaNo = metin.match(
+                    /(?:Fatura\s*Numaras[ıi]|Fatura\s*No|Belge\s*No|Fiş\s*No|Fis\s*No)\s*[:\-]?\s*([A-Z0-9]{4,30})/i
+                );
+
+                if (faturaNo) {
+                    yaz(belgeInp, faturaNo[1].toUpperCase());
                 }
 
                 const satirlar = metin
@@ -523,238 +689,526 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     .map(s => s.replace(/\s+/g, " ").trim())
                     .filter(Boolean);
 
-                const etiketSatirMi = (s) => /^(miktar|m[ıi]ktan|birim|binim|al[ıi]sfiyat|al[ıi]ş\s*fiyat[ıi]?|fiyat|kdv|ürün|urun|cari|tedarikçi|tedarikci)\b/i.test(s);
+                const etiketSatirMi = s =>
+                    /^(miktar|m[ıi]ktan|birim|binim|al[ıi]sfiyat|al[ıi]ş\s*fiyat[ıi]?|fiyat|kdv|ürün|urun|cari|tedarikçi|tedarikci)\b/i.test(s);
 
-                if (cariInp && satirlar.length > 0) {
-                    const ilkSatir = satirlar[0];
-                    if (!etiketSatirMi(ilkSatir)) {
-                        const bolunmus = ilkSatir.split(/\s{2,}|\s+(?=(?:Elma|Afyon|Dolamit|Granit|Uludağ|Spider|Mermer|Plaka|Kuvars|Porselen)\b)/i);
-                        const adayCari = (bolunmus[0] || "").replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ").replace(/\s+/g, " ").trim();
-                        if (adayCari.length >= 2 && nativeDegerYaz(cariInp, trBaslik(adayCari))) {
-                            yazildi = true;
-                        }
-                        if (urunInp && bolunmus[1]) {
-                            const adayUrun = bolunmus[1].replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ").replace(/\s+/g, " ").trim();
-                            if (adayUrun.length >= 2 && nativeDegerYaz(urunInp, trBaslik(adayUrun))) {
-                                yazildi = true;
-                            }
+                const cariEtiket = metin.match(
+                    /(?:tedarikçi|tedarikci|firma|unvan|satıcı|satici)\s*[:\-]\s*([^\n]+)/i
+                );
+
+                if (cariEtiket) {
+                    yaz(cariInp, trBaslik(cariEtiket[1]));
+                }
+
+                if (cariInp && !cariInp.value && satirlar.length > 0 && !etiketSatirMi(satirlar[0])) {
+                    const bolunmus = satirlar[0].split(
+                        /\s{2,}|\s+(?=(?:Elma|Afyon|Dolamit|Granit|Uludağ|Spider|Mermer|Plaka|Kuvars|Porselen)\b)/i
+                    );
+                    const adayCari = (bolunmus[0] || "")
+                        .replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ")
+                        .replace(/\s+/g, " ")
+                        .trim();
+                    if (adayCari.length >= 2) {
+                        yaz(cariInp, trBaslik(adayCari));
+                    }
+                    if (urunInp && !urunInp.value && bolunmus[1]) {
+                        const adayUrun = bolunmus[1]
+                            .replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ")
+                            .replace(/\s+/g, " ")
+                            .trim();
+                        if (adayUrun.length >= 2) {
+                            yaz(urunInp, trBaslik(adayUrun));
                         }
                     }
                 }
 
                 if (cariInp && !cariInp.value) {
-                    const firmaSatiri = satirlar.find(s =>
+                    const firma = satirlar.find(s =>
                         /(MERMER|GRANİT|GRANIT|İNŞAAT|INSAAT|TİCARET|TICARET|LİMİTED|LIMITED|LTD|A\.Ş|ANONİM|SANAYİ|SANAYI|YAPI)/i.test(s) &&
                         !/^SAYIN\b/i.test(s)
                     );
-                    if (firmaSatiri) {
-                        const temizFirma = firmaSatiri
-                            .replace(/\b(DIŞ|DIS|TİCARET|TICARET|LİMİTED|LIMITED|ŞİRKETİ|SIRKETI|LTD\.?|ŞTİ\.?|A\.Ş\.?)\b/gi, "")
-                            .replace(/\s+/g, " ")
-                            .trim();
-                        if (temizFirma.length >= 3 && nativeDegerYaz(cariInp, trBaslik(temizFirma))) {
-                            yazildi = true;
-                        }
+
+                    if (firma) {
+                        yaz(cariInp, trBaslik(firma.slice(0, 65)));
                     }
+                }
+
+                const urunEtiket = metin.match(
+                    /(?:ürün|urun|malzeme|stok|kalem)\s*[:\-]\s*([^\n]+)/i
+                );
+
+                if (urunEtiket) {
+                    yaz(urunInp, trBaslik(urunEtiket[1]));
                 }
 
                 if (urunInp && !urunInp.value) {
                     const urunSatiri = satirlar.find(s =>
-                        /\b(ELMA|BELENCO|AFYON|DOLAMİT|DOLAMIT|GRANİT|GRANIT|ULUDAĞ|SPİDER|SPIDER|MERMER|PLAKA|EBATLI|KUVARS|PORSELEN)\b/i.test(s) &&
-                        !/\b(KUZEYLER|MERMER\s+VE\s+İNŞAAT|VERGİ\s+NO|TİCARET\s+SİCİL)\b/i.test(s)
+                        /\b(ELMA|BELENCO|AFYON|DOLAMİT|DOLAMIT|GRANİT|GRANIT|ULUDAĞ|SPİDER|SPIDER|MERMER|PLAKA|KUVARS|PORSELEN)\b/i.test(s) &&
+                        !/\b(VERGİ|VERGI|SİCİL|SICIL|TELEFON)\b/i.test(s)
                     );
+
                     if (urunSatiri) {
-                        const temizUrun = urunSatiri.replace(/\s+/g, " ").trim().slice(0, 60);
-                        if (temizUrun.length >= 2 && nativeDegerYaz(urunInp, trBaslik(temizUrun))) {
-                            yazildi = true;
-                        }
+                        yaz(urunInp, trBaslik(urunSatiri.slice(0, 60)));
                     }
                 }
 
-                const birimMatch = metin.match(/\b(mtül|mtul|mdül|mdul|m²|m2|m³|m3|adet|litre|paket|kutu|metre|kg)\b/i);
+                const birimMatch = metin.match(
+                    /\b(mtül|mtul|mdül|mdul|m²|m2|m³|m3|adet|litre|paket|kutu|metre|kg)\b/i
+                );
+
                 if (birimMatch) {
-                    const normBirim = birimNormalizeEt(birimMatch[1]);
-                    if (normBirim && birimSeciminiGuncelle(normBirim)) {
+                    const birim = birimNormalizeEt(birimMatch[1]);
+
+                    if (birim && birimSeciminiGuncelle(birim)) {
                         yazildi = true;
                     }
                 }
 
-                const etiketliMiktar = metin.match(/(?:miktar|m[ıi]ktan)[^\d\n]{0,18}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+)/i);
-                const etiketliFiyat = metin.match(/al[ıi][şs]?\s*fiyat[ıi]?[^\d\n]{0,18}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+)/i);
+                const sayiDeseni =
+                    /\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+/;
 
-                if (etiketliMiktar && miktarInp && nativeDegerYaz(miktarInp, etiketliMiktar[1].trim())) {
-                    yazildi = true;
-                }
-                if (etiketliFiyat && fiyatInp && nativeDegerYaz(fiyatInp, etiketliFiyat[1].trim())) {
-                    yazildi = true;
+                const miktarMatch = metin.match(
+                    new RegExp(
+                        "(?:miktar|m[ıi]ktan)\\s*[:=]?\\s*(" +
+                        sayiDeseni.source + ")",
+                        "i"
+                    )
+                );
+
+                if (miktarMatch) {
+                    yaz(miktarInp, miktarMatch[1]);
                 }
 
-                if ((!etiketliMiktar || !etiketliFiyat)) {
+                const fiyatMatch = metin.match(
+                    new RegExp(
+                        "(?:al[ıi][şs]?\\s*fiyat[ıi]?|birim\\s*fiyat)\\s*[:=]?\\s*(" +
+                        sayiDeseni.source + ")",
+                        "i"
+                    )
+                );
+
+                if (fiyatMatch) {
+                    yaz(fiyatInp, fiyatMatch[1]);
+                }
+
+                if (
+                    (!miktarMatch || !fiyatMatch) &&
+                    (!miktarInp?.value || !fiyatInp?.value)
+                ) {
                     const sayisalSatir = satirlar.find(s =>
                         /\d/.test(s) &&
                         !etiketSatirMi(s) &&
-                        !/\b(TELEFON|VERGİ|VERGI|SİCİL|SICIL|TARİH|TARIH|NO\s*:|SAYIN|CAD\.|SOK\.)\b/i.test(s)
+                        !/TELEFON|VERGİ|VERGI|SİCİL|SICIL|TARİH|TARIH|SAYIN|CAD\.|SOK\./i.test(s)
                     );
+
                     if (sayisalSatir) {
-                        const sayilar = sayisalSatir.match(/\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+/g) || [];
-                        if (sayilar.length >= 1 && miktarInp && !miktarInp.value && nativeDegerYaz(miktarInp, sayilar[0])) {
-                            yazildi = true;
+                        const sayilar = sayisalSatir.match(
+                            /\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+/g
+                        ) || [];
+
+                        if (sayilar.length >= 1 && !miktarInp?.value) {
+                            yaz(miktarInp, sayilar[0]);
                         }
-                        if (sayilar.length >= 2 && fiyatInp && !fiyatInp.value && nativeDegerYaz(fiyatInp, sayilar[1])) {
-                            yazildi = true;
+
+                        if (sayilar.length >= 2 && !fiyatInp?.value) {
+                            yaz(fiyatInp, sayilar[1]);
                         }
                     }
                 }
 
-                const kdvMatch = metin.match(/K\s*D\s*V[^0-9\n]{0,12}(\d{1,2})/i);
-                if (kdvMatch && kdvInp && nativeDegerYaz(kdvInp, kdvMatch[1].trim())) {
-                    yazildi = true;
+                const kdvMatch = metin.match(
+                    /K\s*D\s*V[^0-9\n]{0,12}(\d{1,2})\s*%?/i
+                );
+
+                if (kdvMatch) {
+                    yaz(kdvInp, kdvMatch[1]);
                 }
 
                 if (yazildi) {
-                    durumBildir("QR okunamadı; resim analiz edildi ve ilgili kutulara yazıldı.", "#0f766e");
+                    durumBildir(
+                        "Resim analiz edildi. Bulunan bilgiler aktarıldı.",
+                        "#0f766e"
+                    );
                 }
+
                 return yazildi;
             }
 
-            function canvasHazirla(kaynak, maxBoyut = 1600, kontrastArtir = false) {
+            function canvasHazirla(kaynak, maxBoyut, kontrast) {
                 if (!gizliCanvas) return null;
+
                 const w = kaynak.naturalWidth || kaynak.width || 0;
                 const h = kaynak.naturalHeight || kaynak.height || 0;
+
                 if (!w || !h) return null;
-                const olcek = Math.min(1, maxBoyut / Math.max(w, h));
-                gizliCanvas.width = Math.max(1, Math.round(w * olcek));
-                gizliCanvas.height = Math.max(1, Math.round(h * olcek));
-                const ctx = gizliCanvas.getContext("2d");
-                if (kontrastArtir) {
-                    ctx.filter = "grayscale(100%) contrast(185%) brightness(110%)";
-                } else {
-                    ctx.filter = "none";
-                }
-                ctx.drawImage(kaynak, 0, 0, gizliCanvas.width, gizliCanvas.height);
+
+                const oran = Math.min(
+                    1,
+                    maxBoyut / Math.max(w, h)
+                );
+
+                gizliCanvas.width = Math.round(w * oran);
+                gizliCanvas.height = Math.round(h * oran);
+
+                const ctx = gizliCanvas.getContext("2d", {
+                    willReadFrequently: true
+                });
+
+                ctx.filter = kontrast
+                    ? "grayscale(100%) contrast(180%) brightness(110%)"
+                    : "none";
+
+                ctx.drawImage(
+                    kaynak,
+                    0,
+                    0,
+                    gizliCanvas.width,
+                    gizliCanvas.height
+                );
+
                 ctx.filter = "none";
+
                 return gizliCanvas;
             }
 
-            function canvasDanJsQrIleOku(kaynak) {
-                return new Promise((resolve) => {
-                    const cnv = canvasHazirla(kaynak, 1400, false);
-                    if (!cnv) {
-                        resolve(false);
-                        return;
-                    }
-                    const ctx = cnv.getContext("2d");
-                    const imgData = ctx.getImageData(0, 0, cnv.width, cnv.height);
+            async function canvasDanJsQrIleOku(kaynak) {
+                try {
+                    const cnv = canvasHazirla(
+                        kaynak,
+                        1600,
+                        false
+                    );
 
-                    jsQrYukle((jsQR) => {
-                        if (!jsQR) {
-                            resolve(false);
-                            return;
-                        }
-                        const code = jsQR(imgData.data, imgData.width, imgData.height, {
+                    if (!cnv) return false;
+
+                    const jsQR = await jsQrYukle();
+
+                    if (!jsQR) return false;
+
+                    const ctx = cnv.getContext("2d");
+
+                    const veri = ctx.getImageData(
+                        0,
+                        0,
+                        cnv.width,
+                        cnv.height
+                    );
+
+                    const sonuc = jsQR(
+                        veri.data,
+                        veri.width,
+                        veri.height,
+                        {
                             inversionAttempts: "attemptBoth"
-                        });
-                        if (code && code.data) {
-                            resolve(veriyiFormKutularinaAktar(code.data));
-                        } else {
-                            resolve(false);
                         }
-                    });
-                });
+                    );
+
+                    if (sonuc && sonuc.data) {
+                        return veriyiFormKutularinaAktar(
+                            sonuc.data
+                        );
+                    }
+
+                } catch (hata) {
+                    console.error("QR okuma hatası:", hata);
+                }
+
+                return false;
             }
 
-            function canvasDanOcrIleOku(kaynak) {
-                return new Promise((resolve) => {
-                    const cnv = canvasHazirla(kaynak, 1800, true);
-                    if (!cnv) {
-                        resolve(false);
-                        return;
+            async function canvasDanOcrIleOku(kaynak) {
+                try {
+                    durumBildir(
+                        "QR bulunamadı. Fatura resmi okunuyor...",
+                        "#164e63"
+                    );
+
+                    const cnv = canvasHazirla(
+                        kaynak,
+                        2000,
+                        true
+                    );
+
+                    if (!cnv) return false;
+
+                    const Tesseract = await ocrYukle();
+
+                    if (!Tesseract) {
+                        durumBildir(
+                            "OCR kütüphanesi yüklenemedi. İnternet bağlantısını kontrol edin.",
+                            "#b45309"
+                        );
+                        return false;
                     }
-                    durumBildir("QR okunamadı, resim analiz ediliyor...", "#164e63");
-                    ocrYukle(async (Tesseract) => {
-                        if (!Tesseract) {
-                            resolve(false);
-                            return;
+
+                    const sonuc = await Tesseract.recognize(
+                        cnv,
+                        "tur+eng",
+                        {
+                            logger: bilgi => {
+                                if (
+                                    bilgi.status === "recognizing text" &&
+                                    bilgi.progress !== undefined
+                                ) {
+                                    const yuzde = Math.round(
+                                        bilgi.progress * 100
+                                    );
+
+                                    durumBildir(
+                                        "Fatura okunuyor: %" + yuzde,
+                                        "#164e63"
+                                    );
+                                }
+                            }
                         }
-                        try {
-                            const sonuc = await Tesseract.recognize(cnv, "eng");
-                            const metin = sonuc && sonuc.data ? sonuc.data.text : "";
-                            resolve(resimMetnindenAlanlariAyikla(metin));
-                        } catch (_) {
-                            resolve(false);
-                        }
-                    });
-                });
+                    );
+
+                    const metin =
+                        sonuc && sonuc.data
+                            ? sonuc.data.text
+                            : "";
+
+                    console.log("OCR sonucu:", metin);
+
+                    return resimMetnindenAlanlariAyikla(metin);
+
+                } catch (hata) {
+                    console.error("OCR hatası:", hata);
+                    return false;
+                }
             }
 
             async function cekilenResmiAnalizEt(img) {
                 if (!img) return false;
-                if (okuyucu) {
+
+                if (win.BarcodeDetector) {
                     try {
+                        const okuyucu = new win.BarcodeDetector({
+                            formats: [
+                                "qr_code",
+                                "data_matrix",
+                                "pdf417",
+                                "aztec",
+                                "code_128",
+                                "ean_13",
+                                "ean_8",
+                                "code_39"
+                            ]
+                        });
+
                         const sonuc = await okuyucu.detect(img);
-                        if (sonuc && sonuc.length > 0 && sonuc[0].rawValue) {
-                            return veriyiFormKutularinaAktar(sonuc[0].rawValue);
+
+                        if (sonuc && sonuc.length) {
+                            for (const kod of sonuc) {
+                                if (kod.rawValue) {
+                                    if (
+                                        veriyiFormKutularinaAktar(
+                                            kod.rawValue
+                                        )
+                                    ) {
+                                        return true;
+                                    }
+                                }
+                            }
                         }
-                    } catch (_) {}
+
+                    } catch (hata) {
+                        console.warn(
+                            "BarcodeDetector kullanılamadı:",
+                            hata
+                        );
+                    }
                 }
+
                 const qrOk = await canvasDanJsQrIleOku(img);
+
                 if (qrOk) return true;
+
                 return await canvasDanOcrIleOku(img);
             }
 
             function gizliAraclariHazirla() {
+                gizliDosya = doc.getElementById(
+                    "qr-gizli-fotograf-input"
+                );
+
                 if (!gizliDosya) {
                     gizliDosya = doc.createElement("input");
+
+                    gizliDosya.id = "qr-gizli-fotograf-input";
                     gizliDosya.type = "file";
                     gizliDosya.accept = "image/*";
-                    gizliDosya.setAttribute("capture", "environment");
-                    gizliDosya.style.display = "none";
-                    gizliDosya.addEventListener("change", async (e) => {
-                        const dosya = e.target.files && e.target.files[0];
-                        if (!dosya) return;
-                        durumBildir("Çekilen resim inceleniyor...", "#164e63");
-                        const img = new Image();
-                        const url = URL.createObjectURL(dosya);
-                        img.onload = async () => {
-                            const ok = await cekilenResmiAnalizEt(img);
-                            if (!ok) {
-                                durumBildir("QR veya resim verisi okunamadı; daha net çekim deneyin.", "#b45309");
-                            }
-                            URL.revokeObjectURL(url);
-                            gizliDosya.value = "";
-                        };
-                        img.src = url;
-                    });
+                    gizliDosya.setAttribute(
+                        "capture",
+                        "environment"
+                    );
+
+                    gizliDosya.style.cssText = `
+                        position:fixed;
+                        width:1px;
+                        height:1px;
+                        opacity:0;
+                        pointer-events:none;
+                        left:-10000px;
+                    `;
+
                     doc.body.appendChild(gizliDosya);
                 }
 
+                gizliCanvas = doc.getElementById(
+                    "qr-gizli-canvas"
+                );
+
                 if (!gizliCanvas) {
                     gizliCanvas = doc.createElement("canvas");
+                    gizliCanvas.id = "qr-gizli-canvas";
                     gizliCanvas.style.display = "none";
                     doc.body.appendChild(gizliCanvas);
+                }
+
+                if (gizliDosya.dataset.qrChangeBagli !== "1") {
+                    gizliDosya.dataset.qrChangeBagli = "1";
+
+                    gizliDosya.addEventListener(
+                        "change",
+                        async e => {
+                            const dosya =
+                                e.target.files &&
+                                e.target.files[0];
+
+                            if (!dosya) return;
+
+                            if (analizDevamEdiyor) return;
+
+                            if (!dosya.type.startsWith("image/")) {
+                                durumBildir(
+                                    "Lütfen bir resim seçin.",
+                                    "#b45309"
+                                );
+                                gizliDosya.value = "";
+                                return;
+                            }
+
+                            analizDevamEdiyor = true;
+
+                            durumBildir(
+                                "Fotoğraf analiz ediliyor...",
+                                "#164e63"
+                            );
+
+                            const url = win.URL.createObjectURL(dosya);
+                            const img = new win.Image();
+
+                            img.onload = async () => {
+                                try {
+                                    const ok =
+                                        await cekilenResmiAnalizEt(img);
+
+                                    if (!ok) {
+                                        durumBildir(
+                                            "Bilgi okunamadı. Daha net ve yakın çekim deneyin.",
+                                            "#b45309"
+                                        );
+                                    }
+
+                                } catch (hata) {
+                                    console.error(hata);
+
+                                    durumBildir(
+                                        "Analiz sırasında hata oluştu.",
+                                        "#b45309"
+                                    );
+
+                                } finally {
+                                    win.URL.revokeObjectURL(url);
+                                    gizliDosya.value = "";
+                                    analizDevamEdiyor = false;
+                                }
+                            };
+
+                            img.onerror = () => {
+                                win.URL.revokeObjectURL(url);
+                                gizliDosya.value = "";
+                                analizDevamEdiyor = false;
+
+                                durumBildir(
+                                    "Fotoğraf açılamadı.",
+                                    "#b45309"
+                                );
+                            };
+
+                            img.src = url;
+                        }
+                    );
                 }
             }
 
             function dogrudanResimCekmeyiAc() {
+                if (analizDevamEdiyor) {
+                    durumBildir(
+                        "Önceki fotoğraf analiz ediliyor.",
+                        "#b45309"
+                    );
+                    return;
+                }
+
                 gizliAraclariHazirla();
+
+                if (!gizliDosya) {
+                    durumBildir(
+                        "Kamera aracı oluşturulamadı.",
+                        "#b45309"
+                    );
+                    return;
+                }
+
                 gizliDosya.click();
             }
 
             function kameraButonlariniBagla() {
-                doc.querySelectorAll('div[class*="st-key-giris_kamera_btn_"] button').forEach(btn => {
-                    if (btn.dataset.dogrudanKameraBagli === "true") return;
+                const butonlar = doc.querySelectorAll(
+                    'div[class*="st-key-giris_kamera_btn_"] button'
+                );
+
+                butonlar.forEach(btn => {
+                    if (
+                        btn.dataset.dogrudanKameraBagli === "true"
+                    ) {
+                        return;
+                    }
+
                     btn.dataset.dogrudanKameraBagli = "true";
-                    btn.addEventListener("click", function(e) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        dogrudanResimCekmeyiAc();
-                    }, true);
+
+                    btn.addEventListener(
+                        "click",
+                        e => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.stopImmediatePropagation();
+
+                            dogrudanResimCekmeyiAc();
+                        },
+                        true
+                    );
                 });
             }
 
+            gizliAraclariHazirla();
             kameraButonlariniBagla();
-            const obs = new MutationObserver(kameraButonlariniBagla);
-            obs.observe(doc.body, { childList: true, subtree: true });
+
+            if (win.__qrKameraObserver) {
+                win.__qrKameraObserver.disconnect();
+            }
+
+            win.__qrKameraObserver = new win.MutationObserver(() => {
+                kameraButonlariniBagla();
+            });
+
+            win.__qrKameraObserver.observe(doc.body, {
+                childList: true,
+                subtree: true
+            });
+
         })();
         </script>
         """,
@@ -762,105 +1216,96 @@ def kamera_ve_karekod_okuyucu_bileseni():
         width=0,
     )
 
+
 def canli_baslik_harfi_aktif_et():
     components.html(
         r"""
         <script>
         (function() {
             const doc = window.parent.document;
-            let composing = false;
 
-            function trLower(str) {
-                return str.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
+            function trKucuk(str) {
+                return String(str || "")
+                    .replace(/İ/g, "i")
+                    .replace(/I/g, "ı")
+                    .toLocaleLowerCase("tr-TR");
             }
 
-            function kelimeIlkHarfBuyut(kelime) {
+            function trBuyukIlk(kelime) {
                 if (!kelime) return "";
-                const kucuk = trLower(kelime);
-                const ilk = kucuk.charAt(0);
-                let ilkBuyuk;
-                if (ilk === "i") {
-                    ilkBuyuk = "İ";
-                } else if (ilk === "ı") {
-                    ilkBuyuk = "I";
-                } else {
-                    ilkBuyuk = ilk.toLocaleUpperCase("tr-TR");
-                }
-                return ilkBuyuk + kucuk.slice(1);
+                const low = trKucuk(kelime);
+                const ilk = low.charAt(0);
+                const ilkBuyuk = ilk === "i"
+                    ? "İ"
+                    : (ilk === "ı" ? "I" : ilk.toLocaleUpperCase("tr-TR"));
+                return ilkBuyuk + low.slice(1);
             }
 
-            function baslikBuyutYazarken(deger) {
-                if (!deger) return "";
-                const leadingMatch = deger.match(/^\s*/);
-                const leading = leadingMatch ? leadingMatch[0] : "";
-                const trailingMatch = deger.match(/\s*$/);
-                const trailing = trailingMatch ? trailingMatch[0] : "";
-                const orta = deger.slice(leading.length, deger.length - trailing.length);
-                if (!orta) return leading + trailing;
-                const kelimeler = orta.split(/\s+/).map(kelimeIlkHarfBuyut).join(" ");
-                return leading + kelimeler + trailing;
+            function baslikFormatla(deger) {
+                const ham = String(deger || "");
+                const bosluklaBitiyor = /\s$/.test(ham);
+                const kelimeler = ham.trim().split(/\s+/).filter(Boolean);
+                if (!kelimeler.length) return "";
+                const formatli = kelimeler.map(trBuyukIlk).join(" ");
+                return bosluklaBitiyor ? (formatli + " ") : formatli;
             }
 
-            function reactSetValue(input, value) {
+            function hedefMetinKutusuMu(input) {
+                if (!input || input.disabled || input.readOnly) return false;
+                if (input.getAttribute("placeholder") === "0,00") return false;
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (!lbl) return false;
+                const txt = lbl.textContent || "";
+                return txt.includes("Tedarikçi / Cari") || txt.includes("Ürün Adı");
+            }
+
+            function nativeDegerYaz(input, deger) {
                 const proto = window.HTMLInputElement.prototype;
-                const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-                if (nativeSetter) {
-                    nativeSetter.call(input, value);
+                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (setter) {
+                    setter.call(input, deger);
                 } else {
-                    input.value = value;
+                    input.value = deger;
                 }
-                const tracker = input._valueTracker;
-                if (tracker) {
-                    tracker.setValue("");
+                if (input._valueTracker) {
+                    input._valueTracker.setValue("");
                 }
                 input.dispatchEvent(new Event("input", { bubbles: true }));
             }
 
-            function formatla(input) {
-                if (composing || !input) return;
-                const eski = input.value;
-                const yeni = baslikBuyutYazarken(eski);
-                if (yeni && eski !== yeni) {
-                    const pos = input.selectionStart;
-                    const fark = yeni.length - eski.length;
-                    reactSetValue(input, yeni);
+            function formatlaOlay(e) {
+                if (!e || e.isTrusted === false) return;
+                const inp = e.target;
+                if (!hedefMetinKutusuMu(inp)) return;
+                const eski = inp.value;
+                const yeni = baslikFormatla(eski);
+                if (eski !== yeni) {
+                    const imlec = typeof inp.selectionStart === "number" ? inp.selectionStart : yeni.length;
+                    nativeDegerYaz(inp, yeni);
                     try {
-                        if (typeof pos === "number") {
-                            const hedef = Math.max(0, Math.min(pos + fark, yeni.length));
-                            input.setSelectionRange(hedef, hedef);
+                        if (typeof inp.setSelectionRange === "function") {
+                            const yeniPos = Math.max(0, Math.min(imlec + (yeni.length - eski.length), yeni.length));
+                            inp.setSelectionRange(yeniPos, yeniPos);
                         }
                     } catch (_) {}
                 }
             }
 
             function bagla() {
-                doc.querySelectorAll('div[data-testid="stTextInput"]').forEach(wrap => {
-                    const inp = wrap.querySelector("input");
-                    if (!inp) return;
-                    if (inp.getAttribute("placeholder") === "0,00") return;
-                    if (inp.getAttribute("inputmode") === "decimal" || inp.getAttribute("inputmode") === "numeric") return;
-                    if (inp.dataset.baslikBuyukBagli === "true") return;
-
-                    inp.dataset.baslikBuyukBagli = "true";
-
-                    inp.addEventListener("compositionstart", () => {
-                        composing = true;
-                    });
-                    inp.addEventListener("compositionend", (e) => {
-                        composing = false;
-                        setTimeout(() => formatla(e.target), 0);
-                    });
-                    inp.addEventListener("input", (e) => {
-                        if (e.isTrusted === false) return;
-                        formatla(e.target);
-                    });
-                    inp.addEventListener("keyup", (e) => {
-                        if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
-                        formatla(e.target);
-                    });
-                    inp.addEventListener("change", (e) => {
-                        formatla(e.target);
-                    });
+                doc.querySelectorAll('div[data-testid="stTextInput"] input').forEach(inp => {
+                    if (!hedefMetinKutusuMu(inp)) return;
+                    if (!inp.dataset.baslikHarfiBagli) {
+                        inp.dataset.baslikHarfiBagli = "true";
+                        inp.addEventListener("input", formatlaOlay);
+                        inp.addEventListener("blur", formatlaOlay);
+                    }
+                    if (inp.value && doc.activeElement !== inp) {
+                        const fmt = baslikFormatla(inp.value).trim();
+                        if (fmt && inp.value !== fmt) {
+                            nativeDegerYaz(inp, fmt);
+                        }
+                    }
                 });
             }
 
