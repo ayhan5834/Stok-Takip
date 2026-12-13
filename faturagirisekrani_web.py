@@ -312,9 +312,9 @@ def kamera_ve_karekod_okuyucu_bileseni():
             }
 
             function nativeDegerYaz(input, deger) {
-                if (!input || deger === undefined || deger === null) return;
+                if (!input || deger === undefined || deger === null) return false;
                 const metin = String(deger).trim();
-                if (!metin) return;
+                if (!metin) return false;
                 const proto = window.HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
                 if (setter) {
@@ -327,6 +327,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 }
                 input.dispatchEvent(new Event("input", { bubbles: true }));
                 input.dispatchEvent(new Event("change", { bubbles: true }));
+                return true;
             }
 
             function etiketliKutuBul(etiketParca) {
@@ -372,7 +373,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     .toLowerCase()
                     .trim();
                 if (!low) return "";
-                if (low.includes("mtul") || low.includes("mtül") || low.includes("mdul") || low.includes("mdül")) return "mtül";
+                if (low.includes("mtul") || low.includes("mtül") || low.includes("mdul") || low.includes("mdül") || low.includes("mt") || low.includes("md")) return "mtül";
                 if (low.includes("m2") || low.includes("m²")) return "m²";
                 if (low.includes("m3") || low.includes("m³")) return "m³";
                 if (low.includes("adet")) return "Adet";
@@ -439,65 +440,55 @@ def kamera_ve_karekod_okuyucu_bileseni():
 
                 if (jsonObj && typeof jsonObj === "object") {
                     const bNo = jsonObj.belgeNo || jsonObj.faturaNo || jsonObj.ettn || jsonObj.no || "";
-                    if (bNo && belgeInp) {
-                        nativeDegerYaz(belgeInp, String(bNo).trim().toUpperCase());
+                    if (bNo && belgeInp && nativeDegerYaz(belgeInp, String(bNo).trim().toUpperCase())) {
                         aktarildi = true;
                     }
                     const kdvTutar = Number(jsonObj.kdvTutari ?? jsonObj.hesaplananKdv ?? NaN);
                     const malTop = Number(jsonObj.malHizmetToplamTutari ?? jsonObj.araToplam ?? NaN);
                     if (!Number.isNaN(kdvTutar) && !Number.isNaN(malTop) && malTop > 0 && kdvInp) {
                         const oran = Math.round((kdvTutar / malTop) * 100);
-                        if (oran > 0 && oran <= 99) {
-                            nativeDegerYaz(kdvInp, String(oran));
+                        if (oran > 0 && oran <= 99 && nativeDegerYaz(kdvInp, String(oran))) {
                             aktarildi = true;
                         }
                     }
                 }
 
                 const belgeEslesme = metin.match(/(?:ettn|belge\s*no|fatura\s*no|fatura\s*numaras[ıi]|fis\s*no|fiş\s*no|irsaliye\s*no|no)\s*[:=\-#]?\s*([A-Z0-9\-_/]{4,25})/i);
-                if (belgeEslesme && belgeInp) {
-                    nativeDegerYaz(belgeInp, belgeEslesme[1].trim().toUpperCase());
+                if (belgeEslesme && belgeInp && nativeDegerYaz(belgeInp, belgeEslesme[1].trim().toUpperCase())) {
                     aktarildi = true;
                 } else if (!aktarildi && belgeInp) {
                     const kodEslesme = metin.toUpperCase().match(/\b([A-Z]{2,5}\d{4}[A-Z0-9\-]{3,18})\b/);
-                    if (kodEslesme) {
-                        nativeDegerYaz(belgeInp, kodEslesme[1].trim());
+                    if (kodEslesme && nativeDegerYaz(belgeInp, kodEslesme[1].trim())) {
                         aktarildi = true;
                     }
                 }
 
                 const cariEslesme = metin.match(/(?:unvan|tedarikci|tedarikçi|cari|firma|satici|satıcı)\s*[:=]\s*([^\n|;]+)/i);
-                if (cariEslesme && cariInp) {
-                    nativeDegerYaz(cariInp, trBaslik(cariEslesme[1].trim()));
+                if (cariEslesme && cariInp && nativeDegerYaz(cariInp, trBaslik(cariEslesme[1].trim()))) {
                     aktarildi = true;
                 }
 
                 const urunEslesme = metin.match(/(?:urun|ürün|kalem|malzeme|stok|hizmet\s*\/\s*ürün|hizmet\s*\/\s*urun)\s*[:=]\s*([^\n|;]+)/i);
-                if (urunEslesme && urunInp) {
-                    nativeDegerYaz(urunInp, trBaslik(urunEslesme[1].trim()));
+                if (urunEslesme && urunInp && nativeDegerYaz(urunInp, trBaslik(urunEslesme[1].trim()))) {
                     aktarildi = true;
                 }
 
                 const miktarEslesme = metin.match(/(?:miktar|m2|m²|mtul|mtül|adet|kg)\s*[:=]\s*([0-9.,]+)/i);
-                if (miktarEslesme && miktarInp) {
-                    nativeDegerYaz(miktarInp, miktarEslesme[1].trim());
+                if (miktarEslesme && miktarInp && nativeDegerYaz(miktarInp, miktarEslesme[1].trim())) {
                     aktarildi = true;
                 }
 
                 const tutarEslesme = metin.match(/(?:genel\s*toplam|odenecek|ödenecek|birim\s*fiyat|tutar|fiyat)\s*[:=]\s*([0-9.,]+)/i);
-                if (tutarEslesme && fiyatInp) {
-                    nativeDegerYaz(fiyatInp, tutarEslesme[1].trim());
+                if (tutarEslesme && fiyatInp && nativeDegerYaz(fiyatInp, tutarEslesme[1].trim())) {
                     aktarildi = true;
                 }
 
                 const kdvEslesme = metin.match(/(?:kdv|kdv\s*oran[ıi]?)\s*[:=%]?\s*(\d{1,2})/i);
-                if (kdvEslesme && kdvInp) {
-                    nativeDegerYaz(kdvInp, kdvEslesme[1].trim());
+                if (kdvEslesme && kdvInp && nativeDegerYaz(kdvInp, kdvEslesme[1].trim())) {
                     aktarildi = true;
                 }
 
-                if (!aktarildi && belgeInp) {
-                    nativeDegerYaz(belgeInp, metin.slice(0, 30));
+                if (!aktarildi && belgeInp && nativeDegerYaz(belgeInp, metin.slice(0, 30))) {
                     aktarildi = true;
                 }
 
@@ -523,8 +514,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 const faturaNoMatch =
                     metin.match(/(?:Fatura\s*Numaras[ıi]|Fatura\s*No|Belge\s*No|Fiş\s*No|Fis\s*No)\s*[:\-]?\s*([A-Z0-9]{4,22})/i) ||
                     metin.toUpperCase().match(/\b([A-Z]{2,4}\d{10,18})\b/);
-                if (faturaNoMatch && belgeInp) {
-                    nativeDegerYaz(belgeInp, faturaNoMatch[1].trim().toUpperCase());
+                if (faturaNoMatch && belgeInp && nativeDegerYaz(belgeInp, faturaNoMatch[1].trim().toUpperCase())) {
                     yazildi = true;
                 }
 
@@ -533,21 +523,19 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     .map(s => s.replace(/\s+/g, " ").trim())
                     .filter(Boolean);
 
-                const etiketSatirMi = (s) => /^(miktar|birim|binim|al[ıi]sfiyat|al[ıi]ş\s*fiyat[ıi]?|fiyat|kdv|ürün|urun|cari|tedarikçi|tedarikci)\b/i.test(s);
+                const etiketSatirMi = (s) => /^(miktar|m[ıi]ktan|birim|binim|al[ıi]sfiyat|al[ıi]ş\s*fiyat[ıi]?|fiyat|kdv|ürün|urun|cari|tedarikçi|tedarikci)\b/i.test(s);
 
                 if (cariInp && satirlar.length > 0) {
                     const ilkSatir = satirlar[0];
                     if (!etiketSatirMi(ilkSatir)) {
                         const bolunmus = ilkSatir.split(/\s{2,}|\s+(?=(?:Elma|Afyon|Dolamit|Granit|Uludağ|Spider|Mermer|Plaka|Kuvars|Porselen)\b)/i);
                         const adayCari = (bolunmus[0] || "").replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ").replace(/\s+/g, " ").trim();
-                        if (adayCari.length >= 2) {
-                            nativeDegerYaz(cariInp, trBaslik(adayCari));
+                        if (adayCari.length >= 2 && nativeDegerYaz(cariInp, trBaslik(adayCari))) {
                             yazildi = true;
                         }
                         if (urunInp && bolunmus[1]) {
                             const adayUrun = bolunmus[1].replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ").replace(/\s+/g, " ").trim();
-                            if (adayUrun.length >= 2) {
-                                nativeDegerYaz(urunInp, trBaslik(adayUrun));
+                            if (adayUrun.length >= 2 && nativeDegerYaz(urunInp, trBaslik(adayUrun))) {
                                 yazildi = true;
                             }
                         }
@@ -564,8 +552,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                             .replace(/\b(DIŞ|DIS|TİCARET|TICARET|LİMİTED|LIMITED|ŞİRKETİ|SIRKETI|LTD\.?|ŞTİ\.?|A\.Ş\.?)\b/gi, "")
                             .replace(/\s+/g, " ")
                             .trim();
-                        if (temizFirma.length >= 3) {
-                            nativeDegerYaz(cariInp, trBaslik(temizFirma));
+                        if (temizFirma.length >= 3 && nativeDegerYaz(cariInp, trBaslik(temizFirma))) {
                             yazildi = true;
                         }
                     }
@@ -578,8 +565,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     );
                     if (urunSatiri) {
                         const temizUrun = urunSatiri.replace(/\s+/g, " ").trim().slice(0, 60);
-                        if (temizUrun.length >= 2) {
-                            nativeDegerYaz(urunInp, trBaslik(temizUrun));
+                        if (temizUrun.length >= 2 && nativeDegerYaz(urunInp, trBaslik(temizUrun))) {
                             yazildi = true;
                         }
                     }
@@ -593,15 +579,13 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     }
                 }
 
-                const etiketliMiktar = metin.match(/miktar[^\d\n]{0,18}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+)/i);
+                const etiketliMiktar = metin.match(/(?:miktar|m[ıi]ktan)[^\d\n]{0,18}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+)/i);
                 const etiketliFiyat = metin.match(/al[ıi][şs]?\s*fiyat[ıi]?[^\d\n]{0,18}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+)/i);
 
-                if (etiketliMiktar && miktarInp) {
-                    nativeDegerYaz(miktarInp, etiketliMiktar[1].trim());
+                if (etiketliMiktar && miktarInp && nativeDegerYaz(miktarInp, etiketliMiktar[1].trim())) {
                     yazildi = true;
                 }
-                if (etiketliFiyat && fiyatInp) {
-                    nativeDegerYaz(fiyatInp, etiketliFiyat[1].trim());
+                if (etiketliFiyat && fiyatInp && nativeDegerYaz(fiyatInp, etiketliFiyat[1].trim())) {
                     yazildi = true;
                 }
 
@@ -613,20 +597,17 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     );
                     if (sayisalSatir) {
                         const sayilar = sayisalSatir.match(/\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+/g) || [];
-                        if (sayilar.length >= 1 && miktarInp && !miktarInp.value) {
-                            nativeDegerYaz(miktarInp, sayilar[0]);
+                        if (sayilar.length >= 1 && miktarInp && !miktarInp.value && nativeDegerYaz(miktarInp, sayilar[0])) {
                             yazildi = true;
                         }
-                        if (sayilar.length >= 2 && fiyatInp && !fiyatInp.value) {
-                            nativeDegerYaz(fiyatInp, sayilar[1]);
+                        if (sayilar.length >= 2 && fiyatInp && !fiyatInp.value && nativeDegerYaz(fiyatInp, sayilar[1])) {
                             yazildi = true;
                         }
                     }
                 }
 
                 const kdvMatch = metin.match(/K\s*D\s*V[^0-9\n]{0,12}(\d{1,2})/i);
-                if (kdvMatch && kdvInp) {
-                    nativeDegerYaz(kdvInp, kdvMatch[1].trim());
+                if (kdvMatch && kdvInp && nativeDegerYaz(kdvInp, kdvMatch[1].trim())) {
                     yazildi = true;
                 }
 
@@ -646,7 +627,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 gizliCanvas.height = Math.max(1, Math.round(h * olcek));
                 const ctx = gizliCanvas.getContext("2d");
                 if (kontrastArtir) {
-                    ctx.filter = "grayscale(100%) contrast(165%) brightness(105%)";
+                    ctx.filter = "grayscale(100%) contrast(185%) brightness(110%)";
                 } else {
                     ctx.filter = "none";
                 }
@@ -696,7 +677,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                             return;
                         }
                         try {
-                            const sonuc = await Tesseract.recognize(cnv, "tur+eng");
+                            const sonuc = await Tesseract.recognize(cnv, "eng");
                             const metin = sonuc && sonuc.data ? sonuc.data.text : "";
                             resolve(resimMetnindenAlanlariAyikla(metin));
                         } catch (_) {
