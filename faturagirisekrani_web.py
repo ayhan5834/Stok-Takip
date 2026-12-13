@@ -1220,6 +1220,7 @@ def belgeyi_veritabanindan_sil(belge_id):
 
 
 
+
 def apply_styles():
     st.markdown(
         """
@@ -1363,8 +1364,9 @@ def apply_styles():
             box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10) !important;
         }
         body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-            margin-top: 10px !important;
+            margin-top: 20px !important;
             max-height: calc(100vh - 66px) !important;
+            overflow-y: auto !important;
         }
         body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste > div:empty,
         body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste [data-testid="stVerticalBlock"] > div:empty,
@@ -1660,8 +1662,9 @@ def apply_styles():
                 top: 0 !important;
             }
             body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-                margin-top: 60px !important;
+                margin-top: 20px !important;
                 max-height: calc(100vh - 66px) !important;
+                overflow-y: auto !important;
             }
             .kat-rozet {
                 font-size: 9px !important;
