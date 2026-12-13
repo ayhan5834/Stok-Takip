@@ -1018,13 +1018,6 @@ def kamera_ve_karekod_okuyucu_bileseni():
                             ? sonuc.data.text
                             : "";
 
-                    console.log("OCR sonucu:", metin);
-
-                    const metin =
-                        sonuc && sonuc.data
-                            ? sonuc.data.text
-                            : "";
-
                     alert(metin);
 
                     return resimMetnindenAlanlariAyikla(metin);
@@ -1273,6 +1266,10 @@ def kamera_ve_karekod_okuyucu_bileseni():
         width=0,
     )
 
+
+                        
+##########################################################################################################################                        
+                        
 def canli_baslik_harfi_aktif_et():
     components.html(
         r"""
