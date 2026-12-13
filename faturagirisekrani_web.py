@@ -1191,6 +1191,7 @@ def apply_styles():
             justify-content: flex-end !important;
             align-items: flex-start !important;
             margin-top: 0 !important;
+            padding-right: 4px !important;
             max-width: 100% !important;
         }
         div[class*="st-key-kart_duzenle_"] button,
@@ -1257,6 +1258,14 @@ def apply_styles():
                 flex: 0 0 auto !important;
                 min-width: 34px !important;
             }
+            div[class*="st-key-kart_duzenle_"] button,
+            div[class*="st-key-kart_tam_ekran_"] button {
+                width: 32px !important;
+                min-width: 32px !important;
+                max-width: 32px !important;
+                font-size: 12px !important;
+                padding: 4px !important;
+            }
             .sg-hero-box {
                 padding: 11px 8px !important;
                 border-radius: 12px !important;
@@ -1299,19 +1308,12 @@ def apply_styles():
                 padding: 6px 2px !important;
                 white-space: nowrap !important;
             }
-            div[class*="st-key-kart_duzenle_"] button,
-            div[class*="st-key-kart_tam_ekran_"] button {
-                width: 32px !important;
-                min-width: 32px !important;
-                max-width: 32px !important;
-                font-size: 12px !important;
-                padding: 4px !important;
-            }
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
+
 
 def fatura_giris_ekrani_bileseni():
     init_db()
