@@ -1215,19 +1215,32 @@ def apply_styles():
             border-color: #0284c7 !important;
         }
         div[class*="st-key-giris_klm_duz_"] {
-            width: 100% !important;
+            display: flex !important;
+            justify-content: flex-end !important;
+            align-items: flex-start !important;
+            margin-top: 0 !important;
+            padding-right: 0px !important;
+            max-width: 100% !important;
         }
         div[class*="st-key-giris_klm_duz_"] button {
-            width: 100% !important;
-            min-width: 100% !important;
-            max-width: 100% !important;
-            min-height: 52px !important;
-            height: 52px !important;
-            max-height: 52px !important;
-            padding: 6px 12px !important;
-            font-size: 15px !important;
-            line-height: 1 !important;
+            background-color: #f8fafc !important;
+            border: 1px solid #cbd5e1 !important;
             border-radius: 10px !important;
+            padding: 6px 6px !important;
+            min-height: 36px !important;
+            height: 36px !important;
+            max-height: 36px !important;
+            font-size: 14px !important;
+            line-height: 1 !important;
+            width: 34px !important;
+            min-width: 34px !important;
+            max-width: 34px !important;
+            flex: 0 0 34px !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+        }
+        div[class*="st-key-giris_klm_duz_"] button:hover {
+            background-color: #e0f2fe !important;
+            border-color: #0284c7 !important;
         }
         .sg-item-row {
             background: #f8fafc;
@@ -1281,18 +1294,19 @@ def apply_styles():
                 font-size: 12px !important;
                 padding: 4px !important;
             }
-            div[class*="st-key-giris_klm_duz_"] {
-                width: 100% !important;
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_duz_"]) {
+                flex: 0 0 auto !important;
+                min-width: 34px !important;
             }
             div[class*="st-key-giris_klm_duz_"] button {
-                width: 100% !important;
-                min-width: 100% !important;
-                max-width: 100% !important;
-                min-height: 50px !important;
-                height: 50px !important;
-                max-height: 50px !important;
-                padding: 4px 10px !important;
-                font-size: 14px !important;
+                width: 32px !important;
+                min-width: 32px !important;
+                max-width: 32px !important;
+                min-height: 36px !important;
+                height: 36px !important;
+                max-height: 36px !important;
+                font-size: 12px !important;
+                padding: 4px !important;
                 line-height: 1 !important;
                 border-radius: 10px !important;
             }
@@ -1338,18 +1352,19 @@ def apply_styles():
                 padding: 6px 2px !important;
                 white-space: nowrap !important;
             }
-            div[class*="st-key-giris_klm_duz_"] {
-                width: 100% !important;
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_duz_"]) {
+                flex: 0 0 auto !important;
+                min-width: 34px !important;
             }
             div[class*="st-key-giris_klm_duz_"] button {
-                width: 100% !important;
-                min-width: 100% !important;
-                max-width: 100% !important;
-                min-height: 50px !important;
-                height: 50px !important;
-                max-height: 50px !important;
-                padding: 4px 10px !important;
-                font-size: 14px !important;
+                width: 32px !important;
+                min-width: 32px !important;
+                max-width: 32px !important;
+                min-height: 36px !important;
+                height: 36px !important;
+                max-height: 36px !important;
+                font-size: 12px !important;
+                padding: 4px !important;
                 line-height: 1 !important;
                 border-radius: 10px !important;
             }
@@ -1753,7 +1768,7 @@ def fatura_giris_ekrani_bileseni():
         if kalemler:
             st.markdown("**Belge Kalemleri**")
             for idx, klm in enumerate(kalemler):
-                rk1, rk2 = st.columns([3.8, 2.0], gap="small")
+                rk1, rk2 = st.columns([7.5, 1.0], gap="small")
                 with rk1:
                     st.markdown(
                         f'<div class="sg-item-row"><b>{baslik_harfleri_buyut(klm["stok_adi"])}</b><br>'
@@ -1762,7 +1777,7 @@ def fatura_giris_ekrani_bileseni():
                         unsafe_allow_html=True,
                     )
                 with rk2:
-                    if st.button("✏️", key=f"giris_klm_duz_{idx}_{rev}", use_container_width=True, help="Kalemi düzenle"):
+                    if st.button("✏️", key=f"giris_klm_duz_{idx}_{rev}", use_container_width=False, help="Kalemi düzenle"):
                         yeni_rev = st.session_state["giris_form_rev"] + 1
                         st.session_state["giris_form_rev"] = yeni_rev
                         st.session_state["giris_duzenlenen_kalem_idx"] = idx
