@@ -342,6 +342,48 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 return hedef;
             }
 
+            function birimSeciminiGuncelle(birimAdi) {
+                if (!birimAdi) return false;
+                let guncellendi = false;
+                doc.querySelectorAll('div[data-baseweb="select"]').forEach(sel => {
+                    const wrap = sel.closest('div[data-testid="stSelectbox"]');
+                    const lbl = wrap ? wrap.querySelector("label") : null;
+                    if (!lbl || !lbl.textContent.includes("Birim")) return;
+                    const gosterge = sel.querySelector("span");
+                    if (gosterge && gosterge.textContent.trim() !== birimAdi) {
+                        sel.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+                        setTimeout(() => {
+                            doc.querySelectorAll('li[role="option"]').forEach(opt => {
+                                if (opt.textContent.trim() === birimAdi) {
+                                    opt.click();
+                                }
+                            });
+                        }, 60);
+                        guncellendi = true;
+                    }
+                });
+                return guncellendi;
+            }
+
+            function birimNormalizeEt(hamBirim) {
+                const low = String(hamBirim || "")
+                    .replace(/İ/g, "i")
+                    .replace(/I/g, "ı")
+                    .toLowerCase()
+                    .trim();
+                if (!low) return "";
+                if (low.includes("mtul") || low.includes("mtül") || low.includes("mdul") || low.includes("mdül")) return "mtül";
+                if (low.includes("m2") || low.includes("m²")) return "m²";
+                if (low.includes("m3") || low.includes("m³")) return "m³";
+                if (low.includes("adet")) return "Adet";
+                if (low.includes("kg")) return "Kg";
+                if (low.includes("litre") || low === "lt") return "Litre";
+                if (low.includes("paket")) return "Paket";
+                if (low.includes("kutu")) return "Kutu";
+                if (low.includes("metre")) return "Metre";
+                return "";
+            }
+
             function durumBildir(mesaj, renk = "#0f766e") {
                 let rozet = doc.getElementById("qr-anlik-bildirim");
                 if (!rozet) {
@@ -491,7 +533,28 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     .map(s => s.replace(/\s+/g, " ").trim())
                     .filter(Boolean);
 
-                if (cariInp) {
+                const etiketSatirMi = (s) => /^(miktar|birim|binim|al[ıi]sfiyat|al[ıi]ş\s*fiyat[ıi]?|fiyat|kdv|ürün|urun|cari|tedarikçi|tedarikci)\b/i.test(s);
+
+                if (cariInp && satirlar.length > 0) {
+                    const ilkSatir = satirlar[0];
+                    if (!etiketSatirMi(ilkSatir)) {
+                        const bolunmus = ilkSatir.split(/\s{2,}|\s+(?=(?:Elma|Afyon|Dolamit|Granit|Uludağ|Spider|Mermer|Plaka|Kuvars|Porselen)\b)/i);
+                        const adayCari = (bolunmus[0] || "").replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ").replace(/\s+/g, " ").trim();
+                        if (adayCari.length >= 2) {
+                            nativeDegerYaz(cariInp, trBaslik(adayCari));
+                            yazildi = true;
+                        }
+                        if (urunInp && bolunmus[1]) {
+                            const adayUrun = bolunmus[1].replace(/[^A-Za-zÇĞİÖŞÜçğıöşü\s]/g, " ").replace(/\s+/g, " ").trim();
+                            if (adayUrun.length >= 2) {
+                                nativeDegerYaz(urunInp, trBaslik(adayUrun));
+                                yazildi = true;
+                            }
+                        }
+                    }
+                }
+
+                if (cariInp && !cariInp.value) {
                     const firmaSatiri = satirlar.find(s =>
                         /(MERMER|GRANİT|GRANIT|İNŞAAT|INSAAT|TİCARET|TICARET|LİMİTED|LIMITED|LTD|A\.Ş|ANONİM|SANAYİ|SANAYI|YAPI)/i.test(s) &&
                         !/^SAYIN\b/i.test(s)
@@ -508,9 +571,9 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     }
                 }
 
-                if (urunInp) {
+                if (urunInp && !urunInp.value) {
                     const urunSatiri = satirlar.find(s =>
-                        /\b(BELENCO|AFYON|DOLAMİT|DOLAMIT|GRANİT|GRANIT|ULUDAĞ|SPİDER|SPIDER|MERMER|PLAKA|EBATLI|KUVARS|PORSELEN)\b/i.test(s) &&
+                        /\b(ELMA|BELENCO|AFYON|DOLAMİT|DOLAMIT|GRANİT|GRANIT|ULUDAĞ|SPİDER|SPIDER|MERMER|PLAKA|EBATLI|KUVARS|PORSELEN)\b/i.test(s) &&
                         !/\b(KUZEYLER|MERMER\s+VE\s+İNŞAAT|VERGİ\s+NO|TİCARET\s+SİCİL)\b/i.test(s)
                     );
                     if (urunSatiri) {
@@ -522,20 +585,42 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     }
                 }
 
-                const sayisalSatir = satirlar.find(s =>
-                    /\d+[.,]\d{1,2}/.test(s) &&
-                    !/\b(TELEFON|VERGİ|VERGI|SİCİL|SICIL|TARİH|TARIH|NO\s*:|SAYIN|CAD\.|SOK\.)\b/i.test(s)
-                );
-
-                if (sayisalSatir) {
-                    const sayilar = sayisalSatir.match(/\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+[.,]\d{1,2}/g) || [];
-                    if (sayilar.length >= 1 && miktarInp) {
-                        nativeDegerYaz(miktarInp, sayilar[0]);
+                const birimMatch = metin.match(/\b(mtül|mtul|mdül|mdul|m²|m2|m³|m3|adet|litre|paket|kutu|metre|kg)\b/i);
+                if (birimMatch) {
+                    const normBirim = birimNormalizeEt(birimMatch[1]);
+                    if (normBirim && birimSeciminiGuncelle(normBirim)) {
                         yazildi = true;
                     }
-                    if (sayilar.length >= 2 && fiyatInp) {
-                        nativeDegerYaz(fiyatInp, sayilar[1]);
-                        yazildi = true;
+                }
+
+                const etiketliMiktar = metin.match(/miktar[^\d\n]{0,18}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+)/i);
+                const etiketliFiyat = metin.match(/al[ıi][şs]?\s*fiyat[ıi]?[^\d\n]{0,18}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+)/i);
+
+                if (etiketliMiktar && miktarInp) {
+                    nativeDegerYaz(miktarInp, etiketliMiktar[1].trim());
+                    yazildi = true;
+                }
+                if (etiketliFiyat && fiyatInp) {
+                    nativeDegerYaz(fiyatInp, etiketliFiyat[1].trim());
+                    yazildi = true;
+                }
+
+                if ((!etiketliMiktar || !etiketliFiyat)) {
+                    const sayisalSatir = satirlar.find(s =>
+                        /\d/.test(s) &&
+                        !etiketSatirMi(s) &&
+                        !/\b(TELEFON|VERGİ|VERGI|SİCİL|SICIL|TARİH|TARIH|NO\s*:|SAYIN|CAD\.|SOK\.)\b/i.test(s)
+                    );
+                    if (sayisalSatir) {
+                        const sayilar = sayisalSatir.match(/\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+/g) || [];
+                        if (sayilar.length >= 1 && miktarInp && !miktarInp.value) {
+                            nativeDegerYaz(miktarInp, sayilar[0]);
+                            yazildi = true;
+                        }
+                        if (sayilar.length >= 2 && fiyatInp && !fiyatInp.value) {
+                            nativeDegerYaz(fiyatInp, sayilar[1]);
+                            yazildi = true;
+                        }
                     }
                 }
 
@@ -551,7 +636,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 return yazildi;
             }
 
-            function canvasHazirla(kaynak, maxBoyut = 1600) {
+            function canvasHazirla(kaynak, maxBoyut = 1600, kontrastArtir = false) {
                 if (!gizliCanvas) return null;
                 const w = kaynak.naturalWidth || kaynak.width || 0;
                 const h = kaynak.naturalHeight || kaynak.height || 0;
@@ -560,13 +645,19 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 gizliCanvas.width = Math.max(1, Math.round(w * olcek));
                 gizliCanvas.height = Math.max(1, Math.round(h * olcek));
                 const ctx = gizliCanvas.getContext("2d");
+                if (kontrastArtir) {
+                    ctx.filter = "grayscale(100%) contrast(165%) brightness(105%)";
+                } else {
+                    ctx.filter = "none";
+                }
                 ctx.drawImage(kaynak, 0, 0, gizliCanvas.width, gizliCanvas.height);
+                ctx.filter = "none";
                 return gizliCanvas;
             }
 
             function canvasDanJsQrIleOku(kaynak) {
                 return new Promise((resolve) => {
-                    const cnv = canvasHazirla(kaynak, 1400);
+                    const cnv = canvasHazirla(kaynak, 1400, false);
                     if (!cnv) {
                         resolve(false);
                         return;
@@ -593,7 +684,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
 
             function canvasDanOcrIleOku(kaynak) {
                 return new Promise((resolve) => {
-                    const cnv = canvasHazirla(kaynak, 1600);
+                    const cnv = canvasHazirla(kaynak, 1800, true);
                     if (!cnv) {
                         resolve(false);
                         return;
@@ -689,7 +780,6 @@ def kamera_ve_karekod_okuyucu_bileseni():
         height=0,
         width=0,
     )
-
 
 def canli_baslik_harfi_aktif_et():
     components.html(
