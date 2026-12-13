@@ -1214,15 +1214,20 @@ def apply_styles():
             background-color: #e0f2fe !important;
             border-color: #0284c7 !important;
         }
-        div[class*="st-key-giris_klm_duz_"] button,
-        div[class*="st-key-giris_klm_sil_"] button {
-            min-height: 32px !important;
-            height: 32px !important;
-            max-height: 32px !important;
-            padding: 4px 6px !important;
-            font-size: 12px !important;
+        div[class*="st-key-giris_klm_duz_"] {
+            width: 100% !important;
+        }
+        div[class*="st-key-giris_klm_duz_"] button {
+            width: 100% !important;
+            min-width: 100% !important;
+            max-width: 100% !important;
+            min-height: 52px !important;
+            height: 52px !important;
+            max-height: 52px !important;
+            padding: 6px 12px !important;
+            font-size: 15px !important;
             line-height: 1 !important;
-            border-radius: 8px !important;
+            border-radius: 10px !important;
         }
         .sg-item-row {
             background: #f8fafc;
@@ -1276,14 +1281,20 @@ def apply_styles():
                 font-size: 12px !important;
                 padding: 4px !important;
             }
-            div[class*="st-key-giris_klm_duz_"] button,
-            div[class*="st-key-giris_klm_sil_"] button {
-                min-height: 30px !important;
-                height: 30px !important;
-                max-height: 30px !important;
-                padding: 3px 4px !important;
-                font-size: 11px !important;
+            div[class*="st-key-giris_klm_duz_"] {
+                width: 100% !important;
+            }
+            div[class*="st-key-giris_klm_duz_"] button {
+                width: 100% !important;
+                min-width: 100% !important;
+                max-width: 100% !important;
+                min-height: 50px !important;
+                height: 50px !important;
+                max-height: 50px !important;
+                padding: 4px 10px !important;
+                font-size: 14px !important;
                 line-height: 1 !important;
+                border-radius: 10px !important;
             }
             .sg-hero-box {
                 padding: 11px 8px !important;
@@ -1327,14 +1338,20 @@ def apply_styles():
                 padding: 6px 2px !important;
                 white-space: nowrap !important;
             }
-            div[class*="st-key-giris_klm_duz_"] button,
-            div[class*="st-key-giris_klm_sil_"] button {
-                min-height: 30px !important;
-                height: 30px !important;
-                max-height: 30px !important;
-                padding: 3px 4px !important;
-                font-size: 11px !important;
+            div[class*="st-key-giris_klm_duz_"] {
+                width: 100% !important;
+            }
+            div[class*="st-key-giris_klm_duz_"] button {
+                width: 100% !important;
+                min-width: 100% !important;
+                max-width: 100% !important;
+                min-height: 50px !important;
+                height: 50px !important;
+                max-height: 50px !important;
+                padding: 4px 10px !important;
+                font-size: 14px !important;
                 line-height: 1 !important;
+                border-radius: 10px !important;
             }
         }
         </style>
@@ -1736,7 +1753,7 @@ def fatura_giris_ekrani_bileseni():
         if kalemler:
             st.markdown("**Belge Kalemleri**")
             for idx, klm in enumerate(kalemler):
-                rk1, rk2, rk3 = st.columns([3.8, 0.95, 1.15], gap="small")
+                rk1, rk2 = st.columns([3.8, 2.0], gap="small")
                 with rk1:
                     st.markdown(
                         f'<div class="sg-item-row"><b>{baslik_harfleri_buyut(klm["stok_adi"])}</b><br>'
@@ -1772,12 +1789,6 @@ def fatura_giris_ekrani_bileseni():
                         st.session_state[f"giris_miktar_input_{yeni_rev}"] = sayiyi_metne_cevir(klm["miktar"])
                         st.session_state[f"giris_birim_sec_{yeni_rev}"] = normalize_birim(klm["birim"])
                         st.session_state[f"giris_fiyat_input_{yeni_rev}"] = sayiyi_metne_cevir(klm["birim_fiyat"])
-                        st.rerun()
-                with rk3:
-                    if st.button("Sil", key=f"giris_klm_sil_{idx}_{rev}", use_container_width=True):
-                        st.session_state["giris_kalemler"].pop(idx)
-                        if st.session_state.get("giris_duzenlenen_kalem_idx") == idx:
-                            st.session_state["giris_duzenlenen_kalem_idx"] = None
                         st.rerun()
 
         ara_toplam = sum(float(k["tutar"]) for k in kalemler)
