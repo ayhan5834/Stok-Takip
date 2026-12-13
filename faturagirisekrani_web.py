@@ -1191,19 +1191,21 @@ def apply_styles():
             justify-content: flex-end !important;
             align-items: flex-start !important;
             margin-top: 0 !important;
+            max-width: 100% !important;
         }
         div[class*="st-key-kart_duzenle_"] button,
         div[class*="st-key-kart_tam_ekran_"] button {
             background-color: #f8fafc !important;
             border: 1px solid #cbd5e1 !important;
             border-radius: 10px !important;
-            padding: 6px 8px !important;
+            padding: 6px 6px !important;
             min-height: 36px !important;
             height: 36px !important;
             font-size: 14px !important;
             line-height: 1 !important;
-            width: 38px !important;
-            min-width: 38px !important;
+            width: 34px !important;
+            min-width: 34px !important;
+            max-width: 34px !important;
             box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
         }
         div[class*="st-key-kart_duzenle_"] button:hover,
@@ -1253,7 +1255,7 @@ def apply_styles():
             [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]),
             [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_tam_ekran_"]) {
                 flex: 0 0 auto !important;
-                min-width: 40px !important;
+                min-width: 34px !important;
             }
             .sg-hero-box {
                 padding: 11px 8px !important;
@@ -1299,17 +1301,17 @@ def apply_styles():
             }
             div[class*="st-key-kart_duzenle_"] button,
             div[class*="st-key-kart_tam_ekran_"] button {
-                width: 36px !important;
-                min-width: 36px !important;
-                font-size: 13px !important;
-                padding: 4px 6px !important;
+                width: 32px !important;
+                min-width: 32px !important;
+                max-width: 32px !important;
+                font-size: 12px !important;
+                padding: 4px !important;
             }
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
-
 
 def fatura_giris_ekrani_bileseni():
     init_db()
