@@ -929,6 +929,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
                     const metin = sonuc && sonuc.data ? sonuc.data.text : "";
                     console.log("OCR sonucu:", metin);
+                    durumBildir(metin.substring(0,150), "#b91c1c"); 
 
                     return resimMetnindenAlanlariAyikla(metin);
                 }} catch (hata) {{
