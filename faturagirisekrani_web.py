@@ -255,6 +255,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
             let gizliDosya = null;
             let gizliVideo = null;
             let gizliCanvas = null;
+            let jsQrYukleniyor = false;
 
             if ("BarcodeDetector" in window) {
                 try {
@@ -264,6 +265,29 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 } catch (_) {
                     okuyucu = null;
                 }
+            }
+
+            function jsQrYukle(cb) {
+                if (window.jsQR) {
+                    if (cb) cb(window.jsQR);
+                    return;
+                }
+                if (jsQrYukleniyor) {
+                    setTimeout(() => jsQrYukle(cb), 200);
+                    return;
+                }
+                jsQrYukleniyor = true;
+                const s = doc.createElement("script");
+                s.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js";
+                s.onload = () => {
+                    jsQrYukleniyor = false;
+                    if (cb) cb(window.jsQR);
+                };
+                s.onerror = () => {
+                    jsQrYukleniyor = false;
+                    if (cb) cb(null);
+                };
+                doc.head.appendChild(s);
             }
 
             function nativeDegerYaz(input, deger) {
@@ -297,9 +321,26 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 return hedef;
             }
 
+            function durumBildir(mesaj, renk = "#0f766e") {
+                let rozet = doc.getElementById("qr-anlik-bildirim");
+                if (!rozet) {
+                    rozet = doc.createElement("div");
+                    rozet.id = "qr-anlik-bildirim";
+                    rozet.style.cssText = "position:fixed; top:12px; left:50%; transform:translateX(-50%); z-index:999999; padding:8px 14px; border-radius:10px; color:#ffffff; font-size:12px; font-weight:700; box-shadow:0 8px 24px rgba(15,23,42,0.28); max-width:92vw; text-align:center;";
+                    doc.body.appendChild(rozet);
+                }
+                rozet.style.background = renk;
+                rozet.textContent = mesaj;
+                rozet.style.display = "block";
+                clearTimeout(rozet._timer);
+                rozet._timer = setTimeout(() => {
+                    rozet.style.display = "none";
+                }, 3500);
+            }
+
             function veriyiFormKutularinaAktar(hamMetin) {
                 const metin = String(hamMetin || "").trim();
-                if (!metin) return;
+                if (!metin) return false;
 
                 const belgeInp = etiketliKutuBul("Fiş / Fatura No");
                 const cariInp = etiketliKutuBul("Tedarikçi / Cari");
@@ -308,40 +349,85 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 const fiyatInp = etiketliKutuBul("Alış Fiyat");
                 const kdvInp = etiketliKutuBul("KDV");
 
+                let jsonObj = null;
+                if (metin.startsWith("{") && metin.endsWith("}")) {
+                    try {
+                        jsonObj = JSON.parse(metin);
+                    } catch (_) {
+                        jsonObj = null;
+                    }
+                }
+
+                let aktarildi = false;
+
+                if (jsonObj && typeof jsonObj === "object") {
+                    const bNo = jsonObj.belgeNo || jsonObj.faturaNo || jsonObj.ettn || jsonObj.no || "";
+                    if (bNo && belgeInp) {
+                        nativeDegerYaz(belgeInp, String(bNo).trim().toUpperCase());
+                        aktarildi = true;
+                    }
+                    const kdvTutar = Number(jsonObj.kdvTutari ?? jsonObj.hesaplananKdv ?? NaN);
+                    const malTop = Number(jsonObj.malHizmetToplamTutari ?? jsonObj.araToplam ?? NaN);
+                    if (!Number.isNaN(kdvTutar) && !Number.isNaN(malTop) && malTop > 0 && kdvInp) {
+                        const oran = Math.round((kdvTutar / malTop) * 100);
+                        if (oran > 0 && oran <= 99) {
+                            nativeDegerYaz(kdvInp, String(oran));
+                            aktarildi = true;
+                        }
+                    }
+                }
+
                 const belgeEslesme = metin.match(/(?:ettn|belge\s*no|fatura\s*no|fis\s*no|fiş\s*no|irsaliye\s*no|no)\s*[:=\-#]?\s*([A-Z0-9\-_/]{4,25})/i);
                 if (belgeEslesme && belgeInp) {
                     nativeDegerYaz(belgeInp, belgeEslesme[1].trim().toUpperCase());
-                } else if (belgeInp) {
+                    aktarildi = true;
+                } else if (!aktarildi && belgeInp) {
                     const kodEslesme = metin.toUpperCase().match(/\b([A-Z]{2,5}\d{4}[A-Z0-9\-]{3,16})\b/);
                     if (kodEslesme) {
                         nativeDegerYaz(belgeInp, kodEslesme[1].trim());
+                        aktarildi = true;
                     }
                 }
 
                 const cariEslesme = metin.match(/(?:unvan|tedarikci|tedarikçi|cari|firma|satici|satıcı)\s*[:=]\s*([^\n|;]+)/i);
                 if (cariEslesme && cariInp) {
                     nativeDegerYaz(cariInp, cariEslesme[1].trim());
+                    aktarildi = true;
                 }
 
                 const urunEslesme = metin.match(/(?:urun|ürün|kalem|malzeme|stok)\s*[:=]\s*([^\n|;]+)/i);
                 if (urunEslesme && urunInp) {
                     nativeDegerYaz(urunInp, urunEslesme[1].trim());
+                    aktarildi = true;
                 }
 
                 const miktarEslesme = metin.match(/(?:miktar|m2|m²|mtul|mtül|adet|kg)\s*[:=]\s*([0-9.,]+)/i);
                 if (miktarEslesme && miktarInp) {
                     nativeDegerYaz(miktarInp, miktarEslesme[1].trim());
+                    aktarildi = true;
                 }
 
                 const tutarEslesme = metin.match(/(?:genel\s*toplam|odenecek|ödenecek|tutar|fiyat)\s*[:=]\s*([0-9.,]+)/i);
                 if (tutarEslesme && fiyatInp) {
                     nativeDegerYaz(fiyatInp, tutarEslesme[1].trim());
+                    aktarildi = true;
                 }
 
                 const kdvEslesme = metin.match(/(?:kdv|kdv\s*oran[ıi]?)\s*[:=%]?\s*(\d{1,2})/i);
                 if (kdvEslesme && kdvInp) {
                     nativeDegerYaz(kdvInp, kdvEslesme[1].trim());
+                    aktarildi = true;
                 }
+
+                if (!aktarildi && belgeInp) {
+                    nativeDegerYaz(belgeInp, metin.slice(0, 30));
+                    aktarildi = true;
+                }
+
+                if (aktarildi) {
+                    durumBildir("QR / Fatura verisi forma aktarıldı.", "#0f766e");
+                }
+                return aktarildi;
             }
 
             function kamerayiDurdur() {
@@ -358,16 +444,54 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 }
             }
 
-            async function karedeOkumaYap(kaynak) {
-                if (!kaynak || !okuyucu) return false;
-                try {
-                    const sonuc = await okuyucu.detect(kaynak);
-                    if (sonuc && sonuc.length > 0 && sonuc[0].rawValue) {
-                        veriyiFormKutularinaAktar(sonuc[0].rawValue);
-                        return true;
+            function canvasDanJsQrIleOku(kaynak) {
+                return new Promise((resolve) => {
+                    if (!gizliCanvas) {
+                        resolve(false);
+                        return;
                     }
-                } catch (_) {}
-                return false;
+                    const w = kaynak.videoWidth || kaynak.naturalWidth || kaynak.width || 0;
+                    const h = kaynak.videoHeight || kaynak.naturalHeight || kaynak.height || 0;
+                    if (!w || !h) {
+                        resolve(false);
+                        return;
+                    }
+                    const maxBoyut = 1400;
+                    const olcek = Math.min(1, maxBoyut / Math.max(w, h));
+                    gizliCanvas.width = Math.max(1, Math.round(w * olcek));
+                    gizliCanvas.height = Math.max(1, Math.round(h * olcek));
+                    const ctx = gizliCanvas.getContext("2d");
+                    ctx.drawImage(kaynak, 0, 0, gizliCanvas.width, gizliCanvas.height);
+                    const imgData = ctx.getImageData(0, 0, gizliCanvas.width, gizliCanvas.height);
+
+                    jsQrYukle((jsQR) => {
+                        if (!jsQR) {
+                            resolve(false);
+                            return;
+                        }
+                        const code = jsQR(imgData.data, imgData.width, imgData.height, {
+                            inversionAttempts: "attemptBoth"
+                        });
+                        if (code && code.data) {
+                            resolve(veriyiFormKutularinaAktar(code.data));
+                        } else {
+                            resolve(false);
+                        }
+                    });
+                });
+            }
+
+            async function karedeOkumaYap(kaynak) {
+                if (!kaynak) return false;
+                if (okuyucu) {
+                    try {
+                        const sonuc = await okuyucu.detect(kaynak);
+                        if (sonuc && sonuc.length > 0 && sonuc[0].rawValue) {
+                            return veriyiFormKutularinaAktar(sonuc[0].rawValue);
+                        }
+                    } catch (_) {}
+                }
+                return await canvasDanJsQrIleOku(kaynak);
             }
 
             function gizliAraclariHazirla() {
@@ -380,10 +504,14 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     gizliDosya.addEventListener("change", async (e) => {
                         const dosya = e.target.files && e.target.files[0];
                         if (!dosya) return;
+                        durumBildir("Görseldeki karekod okunuyor...", "#164e63");
                         const img = new Image();
                         const url = URL.createObjectURL(dosya);
                         img.onload = async () => {
-                            await karedeOkumaYap(img);
+                            const ok = await karedeOkumaYap(img);
+                            if (!ok) {
+                                durumBildir("Karekod okunamadı; QR kodun daha net olduğu ekranı seçin.", "#b45309");
+                            }
                             URL.revokeObjectURL(url);
                             gizliDosya.value = "";
                         };
@@ -412,7 +540,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 gizliAraclariHazirla();
                 kamerayiDurdur();
 
-                if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && okuyucu) {
+                if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
                     try {
                         aktifStream = await navigator.mediaDevices.getUserMedia({
                             video: { facingMode: { ideal: "environment" } },
@@ -420,17 +548,21 @@ def kamera_ve_karekod_okuyucu_bileseni():
                         });
                         gizliVideo.srcObject = aktifStream;
                         await gizliVideo.play();
+                        durumBildir("Kamera ile karekod aranıyor...", "#164e63");
 
                         let deneme = 0;
                         taramaZamanlayici = setInterval(async () => {
                             deneme += 1;
                             if (gizliVideo.readyState >= 2) {
                                 const bulundu = await karedeOkumaYap(gizliVideo);
-                                if (bulundu || deneme >= 25) {
+                                if (bulundu) {
                                     kamerayiDurdur();
+                                } else if (deneme >= 20) {
+                                    kamerayiDurdur();
+                                    durumBildir("Canlı taramada QR bulunamadı, görsel seçebilirsiniz.", "#b45309");
                                 }
                             }
-                        }, 450);
+                        }, 500);
                         return;
                     } catch (_) {
                         kamerayiDurdur();
