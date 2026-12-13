@@ -1221,6 +1221,7 @@ def belgeyi_veritabanindan_sil(belge_id):
 
 
 
+
 def apply_styles():
     st.markdown(
         """
@@ -1353,7 +1354,7 @@ def apply_styles():
         }
         body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
             position: fixed !important;
-            top: 5x !important;
+            top: 5px !important;
             left: 0 !important;
             right: 0 !important;
             width: 100vw !important;
@@ -1659,7 +1660,7 @@ def apply_styles():
                 padding: 6px !important;
             }
             body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
-                top: 0 !important;
+                top: 5px !important;
             }
             body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
                 margin-top: 20px !important;
