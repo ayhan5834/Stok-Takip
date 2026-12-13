@@ -1191,7 +1191,7 @@ def apply_styles():
             justify-content: flex-end !important;
             align-items: flex-start !important;
             margin-top: 0 !important;
-            padding-right: 4px !important;
+            padding-right: 0px !important;
             max-width: 100% !important;
         }
         div[class*="st-key-kart_duzenle_"] button,
@@ -1213,6 +1213,16 @@ def apply_styles():
         div[class*="st-key-kart_tam_ekran_"] button:hover {
             background-color: #e0f2fe !important;
             border-color: #0284c7 !important;
+        }
+        div[class*="st-key-giris_klm_duz_"] button,
+        div[class*="st-key-giris_klm_sil_"] button {
+            min-height: 32px !important;
+            height: 32px !important;
+            max-height: 32px !important;
+            padding: 4px 6px !important;
+            font-size: 12px !important;
+            line-height: 1 !important;
+            border-radius: 8px !important;
         }
         .sg-item-row {
             background: #f8fafc;
@@ -1266,6 +1276,15 @@ def apply_styles():
                 font-size: 12px !important;
                 padding: 4px !important;
             }
+            div[class*="st-key-giris_klm_duz_"] button,
+            div[class*="st-key-giris_klm_sil_"] button {
+                min-height: 30px !important;
+                height: 30px !important;
+                max-height: 30px !important;
+                padding: 3px 4px !important;
+                font-size: 11px !important;
+                line-height: 1 !important;
+            }
             .sg-hero-box {
                 padding: 11px 8px !important;
                 border-radius: 12px !important;
@@ -1307,6 +1326,15 @@ def apply_styles():
                 font-size: 10px !important;
                 padding: 6px 2px !important;
                 white-space: nowrap !important;
+            }
+            div[class*="st-key-giris_klm_duz_"] button,
+            div[class*="st-key-giris_klm_sil_"] button {
+                min-height: 30px !important;
+                height: 30px !important;
+                max-height: 30px !important;
+                padding: 3px 4px !important;
+                font-size: 11px !important;
+                line-height: 1 !important;
             }
         }
         </style>
@@ -1708,7 +1736,7 @@ def fatura_giris_ekrani_bileseni():
         if kalemler:
             st.markdown("**Belge Kalemleri**")
             for idx, klm in enumerate(kalemler):
-                rk1, rk2, rk3 = st.columns([4.2, 0.9, 0.9], gap="small")
+                rk1, rk2, rk3 = st.columns([3.8, 0.95, 1.15], gap="small")
                 with rk1:
                     st.markdown(
                         f'<div class="sg-item-row"><b>{baslik_harfleri_buyut(klm["stok_adi"])}</b><br>'
@@ -1940,7 +1968,7 @@ def fatura_giris_ekrani_bileseni():
 </tr>"""
 
                         with st.container(border=True):
-                            kart_ust_sol, kart_ust_sag = st.columns([4.4, 2.2], gap="small")
+                            kart_ust_sol, kart_ust_sag = st.columns([4.2, 2.4], gap="small")
                             with kart_ust_sol:
                                 st.markdown(
                                     f"""<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
