@@ -198,13 +198,22 @@ def format_tr(val):
 def metni_sayiya_cevir(deger: str) -> float:
     if not deger or not str(deger).strip():
         return 0.0
-    deger = str(deger).strip()
-    eslesme = re.match(r"^([\d.]+)[.,](\d{1,2})$", deger)
-    if eslesme:
-        tam_kisim = eslesme.group(1).replace(".", "")
-        kurus_kisim = eslesme.group(2)
-        return float(f"{tam_kisim}.{kurus_kisim}")
-    temiz = re.sub(r"[^\d]", "", deger)
+    ham = str(deger).strip()
+    if "," in ham:
+        parcalar = ham.split(",", 1)
+        tam_kisim = re.sub(r"[^\d]", "", parcalar[0]) or "0"
+        kurus_kisim = re.sub(r"[^\d]", "", parcalar[1])[:2]
+        if kurus_kisim:
+            return float(f"{tam_kisim}.{kurus_kisim}")
+        return float(tam_kisim)
+    if "." in ham:
+        nokta_parcalar = ham.split(".")
+        if len(nokta_parcalar) == 2 and nokta_parcalar[1].isdigit() and len(nokta_parcalar[1]) in (1, 2):
+            tam_kisim = nokta_parcalar[0] or "0"
+            return float(f"{tam_kisim}.{nokta_parcalar[1]}")
+        if all(p.isdigit() for p in nokta_parcalar):
+            return float("".join(nokta_parcalar))
+    temiz = re.sub(r"[^\d]", "", ham)
     return float(temiz) if temiz else 0.0
 
 
@@ -310,7 +319,7 @@ def canli_baslik_harfi_aktif_et():
                     const inp = wrap.querySelector("input");
                     if (!inp) return;
                     if (inp.getAttribute("placeholder") === "0,00") return;
-                    if (inp.getAttribute("inputmode") === "decimal") return;
+                    if (inp.getAttribute("inputmode") === "decimal" || inp.getAttribute("inputmode") === "numeric") return;
                     if (inp.dataset.baslikBuyukBagli === "true") return;
 
                     inp.dataset.baslikBuyukBagli = "true";
@@ -353,6 +362,21 @@ def canli_para_formati_aktif_et():
         <script>
         (function() {
             const doc = window.parent.document;
+            const olcuEtiketleri = ["En (cm)", "Boy (cm)", "Adet"];
+
+            function olcuKutusuMu(input) {
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (!lbl) return false;
+                return olcuEtiketleri.some(h => lbl.textContent.includes(h));
+            }
+
+            function kdvKutusuMu(input) {
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (!lbl) return false;
+                return lbl.textContent.includes("KDV");
+            }
 
             function nativeInputSet(input, value) {
                 const proto = window.HTMLInputElement.prototype;
@@ -368,36 +392,53 @@ def canli_para_formati_aktif_et():
                 input.dispatchEvent(new Event("input", { bubbles: true }));
             }
 
-            function degeriFormatla(rawVal) {
+            function degeriFormatla(rawVal, blurTamamla = false, sadeceIkiRakam = false) {
+                if (sadeceIkiRakam) {
+                    return String(rawVal || "").replace(/\D/g, "").slice(0, 2);
+                }
+
                 let val = String(rawVal || "").replace(/[^0-9.,]/g, "");
                 if (!val) return "";
 
-                let kurusKismi = "";
-                let tamKisim = val;
-
-                const kurusMatch = val.match(/([.,])(\d{0,2})$/);
-                if (kurusMatch) {
-                    const ayrac = kurusMatch[1];
-                    const rakamlar = kurusMatch[2];
-                    const oncesi = val.slice(0, val.length - kurusMatch[0].length);
-                    if (ayrac === "," || rakamlar.length < 3) {
-                        tamKisim = oncesi;
-                        kurusKismi = "," + rakamlar;
+                const virgulIndex = val.lastIndexOf(",");
+                if (virgulIndex !== -1) {
+                    const tamKisim = val.slice(0, virgulIndex);
+                    let kurusRakam = val.slice(virgulIndex + 1).replace(/\D/g, "").slice(0, 2);
+                    let safRakam = tamKisim.replace(/\D/g, "");
+                    if (safRakam.length > 1 && safRakam.startsWith("0")) {
+                        safRakam = safRakam.replace(/^0+/, "") || "0";
                     }
+                    const formatliTam = safRakam.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                    if (blurTamamla) {
+                        if (!safRakam && !kurusRakam) return "";
+                        const tamNet = formatliTam || "0";
+                        const kurusNet = kurusRakam.padEnd(2, "0");
+                        return tamNet + "," + kurusNet;
+                    }
+                    return (safRakam || kurusRakam) ? (formatliTam + "," + kurusRakam) : "";
                 }
 
-                let safRakam = tamKisim.replace(/\D/g, "");
+                const noktaParcalar = val.split(".");
+                if (noktaParcalar.length === 2 && /^\d{1,2}$/.test(noktaParcalar[1]) && !val.endsWith(".")) {
+                    const tamRakam = (noktaParcalar[0].replace(/\D/g, "").replace(/^0+/, "") || "0")
+                        .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                    const kurusNet = blurTamamla ? noktaParcalar[1].padEnd(2, "0") : noktaParcalar[1];
+                    return tamRakam + "," + kurusNet;
+                }
+
+                let safRakam = val.replace(/\D/g, "");
+                if (!safRakam) return "";
                 if (safRakam.length > 1 && safRakam.startsWith("0")) {
                     safRakam = safRakam.replace(/^0+/, "") || "0";
                 }
                 const formatliTam = safRakam.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-                return (safRakam || kurusKismi) ? (formatliTam + kurusKismi) : "";
+                return blurTamamla ? (formatliTam + ",00") : formatliTam;
             }
 
-            function formatlaKutuyu(input) {
+            function formatlaKutuyu(input, blurTamamla = false, sadeceIkiRakam = false) {
                 if (!input) return;
                 const eskiDeger = input.value;
-                const yeniDeger = degeriFormatla(eskiDeger);
+                const yeniDeger = degeriFormatla(eskiDeger, blurTamamla, sadeceIkiRakam);
 
                 if (eskiDeger !== yeniDeger) {
                     const eskiUzunluk = eskiDeger.length;
@@ -414,14 +455,24 @@ def canli_para_formati_aktif_et():
 
             function formatlaOlay(e) {
                 if (!e || e.isTrusted === false) return;
-                formatlaKutuyu(e.target);
+                const inp = e.target;
+                const kdvMi = kdvKutusuMu(inp);
+                const olcu = olcuKutusuMu(inp);
+                const blurTamamla = !kdvMi && olcu && (e.type === "change" || e.type === "blur");
+                formatlaKutuyu(inp, blurTamamla, kdvMi);
             }
 
             function bagla() {
                 const kutular = doc.querySelectorAll('div[data-testid="stTextInput"] input[placeholder="0,00"]');
                 kutular.forEach(input => {
-                    input.setAttribute("inputmode", "decimal");
+                    const kdvMi = kdvKutusuMu(input);
+                    input.setAttribute("inputmode", kdvMi ? "numeric" : "decimal");
                     input.style.textOverflow = "clip";
+                    if (kdvMi) {
+                        input.setAttribute("maxlength", "2");
+                    } else {
+                        input.removeAttribute("maxlength");
+                    }
                     if (!input.dataset.formatBagli) {
                         input.dataset.formatBagli = "true";
                         input.addEventListener("input", formatlaOlay);
@@ -429,7 +480,7 @@ def canli_para_formati_aktif_et():
                         input.addEventListener("blur", formatlaOlay);
                     }
                     if (input.value && doc.activeElement !== input) {
-                        formatlaKutuyu(input);
+                        formatlaKutuyu(input, !kdvMi && olcuKutusuMu(input), kdvMi);
                     }
                 });
             }
@@ -437,7 +488,7 @@ def canli_para_formati_aktif_et():
             bagla();
             const observer = new MutationObserver(bagla);
             observer.observe(doc.body, { childList: true, subtree: true });
-            setInterval(bagla, 600);
+            setInterval(bagla, 800);
         })();
         </script>
         """,
@@ -448,11 +499,10 @@ def canli_para_formati_aktif_et():
 
 def tiklaninca_buyuyen_kutulari_aktif_et():
     components.html(
-        """
+        r"""
         <script>
         (function() {
             const doc = window.parent.document;
-            const win = window.parent;
             const hedefler = ["En (cm)", "Boy (cm)", "Adet", "Miktar", "Alış Fiyatı", "KDV"];
 
             if (!doc.getElementById("genis-kutu-stil")) {
@@ -492,15 +542,56 @@ def tiklaninca_buyuyen_kutulari_aktif_et():
                 doc.querySelectorAll(".genis-kutu-aktif").forEach(el => {
                     if (el !== haricWrap) {
                         el.classList.remove("genis-kutu-aktif");
+                        const icInp = el.querySelector("input");
+                        if (icInp) {
+                            icInp.dataset.ilkYazimBekliyor = "false";
+                            icInp.dataset.kutuAcilisZamani = "0";
+                        }
                     }
                 });
             }
 
             function kutuyuKapatVeOdaktanCik(wrap, inp) {
                 if (wrap) wrap.classList.remove("genis-kutu-aktif");
-                if (inp && doc.activeElement === inp) {
-                    try { inp.blur(); } catch (_) {}
+                if (inp) {
+                    inp.dataset.ilkYazimBekliyor = "false";
+                    inp.dataset.kutuAcilisZamani = "0";
+                    try {
+                        inp.dispatchEvent(new Event("change", { bubbles: true }));
+                    } catch (_) {}
+                    if (doc.activeElement === inp) {
+                        try { inp.blur(); } catch (_) {}
+                    }
                 }
+            }
+
+            function reactDegerTemizle(inp) {
+                const proto = window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (setter) {
+                    setter.call(inp, "");
+                } else {
+                    inp.value = "";
+                }
+                if (inp._valueTracker) {
+                    inp._valueTracker.setValue("");
+                }
+                inp.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+
+            function imleciBasaAl(inp) {
+                setTimeout(() => {
+                    try {
+                        if (doc.activeElement === inp && typeof inp.setSelectionRange === "function") {
+                            inp.setSelectionRange(0, 0);
+                        }
+                    } catch (_) {}
+                }, 0);
+            }
+
+            function doluDegerVarMi(inp) {
+                const v = String(inp.value || "").trim();
+                return v !== "" && v !== "0" && v !== "0,00";
             }
 
             function baglaGenisKutular() {
@@ -520,24 +611,60 @@ def tiklaninca_buyuyen_kutulari_aktif_et():
                     inp.addEventListener("focus", function() {
                         tumGenisKutulariKapat(wrap);
                         wrap.classList.add("genis-kutu-aktif");
+                        inp.dataset.kutuAcilisZamani = String(Date.now());
+                        if (doluDegerVarMi(inp)) {
+                            inp.dataset.ilkYazimBekliyor = "true";
+                            imleciBasaAl(inp);
+                        } else {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                        }
                     });
 
-                    inp.addEventListener("blur", function() {
-                        setTimeout(() => {
-                            if (doc.activeElement !== inp) {
-                                wrap.classList.remove("genis-kutu-aktif");
-                            }
-                        }, 60);
-                    });
-
-                    inp.addEventListener("change", function() {
-                        kutuyuKapatVeOdaktanCik(wrap, inp);
+                    inp.addEventListener("click", function() {
+                        if (!wrap.classList.contains("genis-kutu-aktif")) {
+                            tumGenisKutulariKapat(wrap);
+                            wrap.classList.add("genis-kutu-aktif");
+                        }
+                        if (inp.dataset.ilkYazimBekliyor === "true" && doluDegerVarMi(inp)) {
+                            imleciBasaAl(inp);
+                        }
                     });
 
                     inp.addEventListener("keydown", function(e) {
                         if (e.key === "Enter" || e.key === "Escape" || e.keyCode === 13) {
                             kutuyuKapatVeOdaktanCik(wrap, inp);
+                            return;
                         }
+                        if (inp.dataset.ilkYazimBekliyor === "true" && /^[0-9]$/.test(e.key)) {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                            if (doluDegerVarMi(inp)) {
+                                reactDegerTemizle(inp);
+                            }
+                        } else if (![",", ".", "Shift", "Control", "Alt", "Meta", "ArrowLeft", "ArrowRight", "Tab"].includes(e.key)) {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                        }
+                    });
+
+                    inp.addEventListener("beforeinput", function(e) {
+                        if (inp.dataset.ilkYazimBekliyor === "true" && e.data && /^[0-9]+$/.test(e.data)) {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                            if (doluDegerVarMi(inp)) {
+                                reactDegerTemizle(inp);
+                            }
+                        }
+                    });
+
+                    inp.addEventListener("blur", function() {
+                        const acilisZamani = Number(inp.dataset.kutuAcilisZamani || "0");
+                        if (Date.now() - acilisZamani < 350) {
+                            return;
+                        }
+                        setTimeout(() => {
+                            if (doc.activeElement !== inp && !wrap.contains(doc.activeElement)) {
+                                wrap.classList.remove("genis-kutu-aktif");
+                                inp.dataset.ilkYazimBekliyor = "false";
+                            }
+                        }, 180);
                     });
                 });
             }
@@ -548,35 +675,10 @@ def tiklaninca_buyuyen_kutulari_aktif_et():
                 doc.addEventListener("pointerdown", function(e) {
                     const aktifWrap = doc.querySelector(".genis-kutu-aktif");
                     if (!aktifWrap) return;
-                    if (!aktifWrap.contains(e.target)) {
-                        tumGenisKutulariKapat(null);
-                    }
-                }, true);
-
-                doc.addEventListener("focusin", function(e) {
-                    const aktifWrap = doc.querySelector(".genis-kutu-aktif");
-                    if (!aktifWrap) return;
-                    if (!aktifWrap.contains(e.target)) {
-                        tumGenisKutulariKapat(null);
-                    }
-                }, true);
-
-                win.addEventListener("scroll", function() {
+                    if (aktifWrap.contains(e.target)) return;
+                    if (e.target && e.target.closest && e.target.closest("iframe")) return;
                     tumGenisKutulariKapat(null);
                 }, true);
-
-                if (win.visualViewport) {
-                    let sonYukseklik = win.visualViewport.height;
-                    win.visualViewport.addEventListener("resize", function() {
-                        const yeniYukseklik = win.visualViewport.height;
-                        if (yeniYukseklik > sonYukseklik + 80) {
-                            const aktifWrap = doc.querySelector(".genis-kutu-aktif");
-                            const aktifInp = aktifWrap ? aktifWrap.querySelector("input") : null;
-                            kutuyuKapatVeOdaktanCik(aktifWrap, aktifInp);
-                        }
-                        sonYukseklik = yeniYukseklik;
-                    });
-                }
             }
 
             baglaGenisKutular();
@@ -1352,22 +1454,6 @@ def apply_styles():
                 padding: 6px 2px !important;
                 white-space: nowrap !important;
             }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_duz_"]) {
-                flex: 0 0 auto !important;
-                min-width: 34px !important;
-            }
-            div[class*="st-key-giris_klm_duz_"] button {
-                width: 32px !important;
-                min-width: 32px !important;
-                max-width: 32px !important;
-                min-height: 36px !important;
-                height: 36px !important;
-                max-height: 36px !important;
-                font-size: 12px !important;
-                padding: 4px !important;
-                line-height: 1 !important;
-                border-radius: 10px !important;
-            }
         }
         </style>
         """,
@@ -1399,6 +1485,10 @@ def fatura_giris_ekrani_bileseni():
         st.session_state["giris_liste_filtre"] = ""
     if "giris_arama_temizle_bekliyor" not in st.session_state:
         st.session_state["giris_arama_temizle_bekliyor"] = False
+    if "giris_tur_filtre_kalici" not in st.session_state:
+        st.session_state["giris_tur_filtre_kalici"] = "Tüm Türler"
+    if "giris_gorunum_kalici" not in st.session_state:
+        st.session_state["giris_gorunum_kalici"] = "Mobil Kartlar"
 
     if st.session_state.get("giris_tam_ekran_belge") and not hasattr(st, "dialog"):
         with st.container(border=True):
@@ -1516,7 +1606,7 @@ def fatura_giris_ekrani_bileseni():
         st.session_state[f"giris_birim_sec_{yeni_rev}"] = ilk_birim
         st.session_state[f"giris_fiyat_input_{yeni_rev}"] = ilk_fiyat
         kdv_val = float(belge_row.get("kdv_orani") or 0.0)
-        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = sayiyi_metne_cevir(kdv_val) if kdv_val else ""
+        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = str(int(kdv_val)) if kdv_val.is_integer() and kdv_val > 0 else (sayiyi_metne_cevir(kdv_val) if kdv_val else "")
         st.session_state[f"giris_en_input_{yeni_rev}"] = ""
         st.session_state[f"giris_boy_input_{yeni_rev}"] = ""
         st.session_state[f"giris_adet_input_{yeni_rev}"] = ""
@@ -1704,7 +1794,8 @@ def fatura_giris_ekrani_bileseni():
         with k4:
             kdv_str = st.text_input("KDV (%)", placeholder="0,00", key=k_kdv)
 
-        kdv_orani = metni_sayiya_cevir(kdv_str)
+        kdv_temiz = re.sub(r"\D", "", str(kdv_str or ""))[:2]
+        kdv_orani = float(kdv_temiz) if kdv_temiz else 0.0
         duz_kalem_idx = st.session_state.get("giris_duzenlenen_kalem_idx")
 
         if duz_kalem_idx is not None and 0 <= duz_kalem_idx < len(st.session_state["giris_kalemler"]):
@@ -1739,7 +1830,13 @@ def fatura_giris_ekrani_bileseni():
                     st.session_state["giris_duzenlenen_kalem_idx"] = None
                     st.rerun()
         else:
-            if st.button("+ Kalem Ekle", type="primary", use_container_width=True, key=f"giris_kalem_ekle_btn_{rev}"):
+            if st.button(
+                "+ Kalem Ekle",
+                type="primary",
+                disabled=duzenleme_aktif,
+                use_container_width=True,
+                key=f"giris_kalem_ekle_btn_{rev}",
+            ):
                 if not urun_sorgu:
                     st.error("Lütfen ürün adını girin.")
                 else:
@@ -1784,7 +1881,7 @@ def fatura_giris_ekrani_bileseni():
                         st.session_state[f"giris_belge_no_input_{yeni_rev}"] = belge_no
                         st.session_state[f"giris_islem_tar_{yeni_rev}"] = islem_tarihi
                         st.session_state[f"giris_cari_ara_{yeni_rev}"] = cari_sorgu
-                        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = kdv_str
+                        st.session_state[f"giris_kdv_sec_{yeni_rev}"] = kdv_temiz
                         st.session_state[f"giris_en_input_{yeni_rev}"] = ""
                         st.session_state[f"giris_boy_input_{yeni_rev}"] = ""
                         st.session_state[f"giris_adet_input_{yeni_rev}"] = ""
@@ -1863,10 +1960,52 @@ def fatura_giris_ekrani_bileseni():
                 key=f"giris_duzenle_btn_{rev}",
             ):
                 temiz_belge_no = str(belge_no or "").strip()
+                guncel_kalemler = [dict(k) for k in kalemler]
+
+                miktar_val_duz = metni_sayiya_cevir(miktar_str)
+                fiyat_val_duz = metni_sayiya_cevir(fiyat_str)
+                birim_temiz_duz = normalize_birim(
+                    birim_str or (secili_stok.get("birim") if secili_stok else "m²")
+                )
+
+                if duz_kalem_idx is not None and 0 <= duz_kalem_idx < len(guncel_kalemler):
+                    if urun_sorgu and miktar_val_duz > 0:
+                        guncel_kalemler[duz_kalem_idx] = {
+                            "stok_id": secili_stok["id"] if secili_stok else guncel_kalemler[duz_kalem_idx].get("stok_id"),
+                            "stok_kodu": secili_stok["stok_kodu"] if secili_stok else guncel_kalemler[duz_kalem_idx].get("stok_kodu", ""),
+                            "stok_adi": urun_sorgu,
+                            "birim": birim_temiz_duz,
+                            "miktar": miktar_val_duz,
+                            "birim_fiyat": fiyat_val_duz,
+                            "tutar": round(miktar_val_duz * fiyat_val_duz, 2),
+                        }
+                elif guncel_kalemler and miktar_val_duz > 0:
+                    guncel_kalemler[0] = {
+                        "stok_id": secili_stok["id"] if secili_stok else guncel_kalemler[0].get("stok_id"),
+                        "stok_kodu": secili_stok["stok_kodu"] if secili_stok else guncel_kalemler[0].get("stok_kodu", ""),
+                        "stok_adi": urun_sorgu or guncel_kalemler[0].get("stok_adi", ""),
+                        "birim": birim_temiz_duz,
+                        "miktar": miktar_val_duz,
+                        "birim_fiyat": fiyat_val_duz,
+                        "tutar": round(miktar_val_duz * fiyat_val_duz, 2),
+                    }
+                elif not guncel_kalemler and urun_sorgu and miktar_val_duz > 0:
+                    guncel_kalemler.append(
+                        {
+                            "stok_id": secili_stok["id"] if secili_stok else None,
+                            "stok_kodu": secili_stok["stok_kodu"] if secili_stok else "",
+                            "stok_adi": urun_sorgu,
+                            "birim": birim_temiz_duz,
+                            "miktar": miktar_val_duz,
+                            "birim_fiyat": fiyat_val_duz,
+                            "tutar": round(miktar_val_duz * fiyat_val_duz, 2),
+                        }
+                    )
+
                 if not temiz_belge_no:
                     st.error("Belge / İrsaliye numarası boş bırakılamaz.")
-                elif not kalemler:
-                    st.error("Güncellemek için en az bir stok kalemi ekleyin.")
+                elif not guncel_kalemler:
+                    st.error("Güncellemek için en az bir stok kalemi ekleyin veya geçerli miktar girin.")
                 else:
                     cari_adi_kayit = cari_sorgu or "Genel Tedarikçi"
                     ok, msg = belgeyi_veritabanina_kaydet(
@@ -1876,7 +2015,7 @@ def fatura_giris_ekrani_bileseni():
                         vade_tarihi=islem_tarihi,
                         cari_id=secili_cari["id"] if secili_cari else None,
                         cari_unvan=cari_adi_kayit,
-                        kalemler=kalemler,
+                        kalemler=guncel_kalemler,
                         kdv_orani=kdv_orani,
                         duzenlenen_id=st.session_state["giris_secili_id"],
                     )
@@ -1948,9 +2087,27 @@ def fatura_giris_ekrani_bileseni():
 
             filtre_col1, filtre_col2 = st.columns(2, gap="small")
             with filtre_col1:
-                secilen_tur = st.selectbox("Belge Türü", ["Tüm Türler", "İrsaliye", "Alış Faturası"], key=f"giris_tur_filtre_{rev}")
+                tur_secenekleri = ["Tüm Türler", "İrsaliye", "Alış Faturası"]
+                secilen_tur = st.selectbox(
+                    "Belge Türü",
+                    tur_secenekleri,
+                    index=tur_secenekleri.index(st.session_state["giris_tur_filtre_kalici"])
+                    if st.session_state["giris_tur_filtre_kalici"] in tur_secenekleri
+                    else 0,
+                    key=f"giris_tur_filtre_{rev}",
+                )
+                st.session_state["giris_tur_filtre_kalici"] = secilen_tur
             with filtre_col2:
-                gorunum_turu = st.selectbox("Görünüm Türü", ["Mobil Kartlar", "Özet Tablo"], key=f"giris_gorunum_{rev}")
+                gorunum_secenekleri = ["Mobil Kartlar", "Özet Tablo"]
+                gorunum_turu = st.selectbox(
+                    "Görünüm Türü",
+                    gorunum_secenekleri,
+                    index=gorunum_secenekleri.index(st.session_state["giris_gorunum_kalici"])
+                    if st.session_state["giris_gorunum_kalici"] in gorunum_secenekleri
+                    else 0,
+                    key=f"giris_gorunum_{rev}",
+                )
+                st.session_state["giris_gorunum_kalici"] = gorunum_turu
 
             filtrelenen = tum_belgeler
             if secilen_tur != "Tüm Türler":
