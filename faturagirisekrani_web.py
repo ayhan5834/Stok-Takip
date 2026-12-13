@@ -1353,7 +1353,7 @@ def apply_styles():
         }
         body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
             position: fixed !important;
-            top: 0 !important;
+            top: 1x !important;
             left: 0 !important;
             right: 0 !important;
             width: 100vw !important;
