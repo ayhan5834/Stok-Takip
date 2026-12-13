@@ -249,11 +249,8 @@ def kamera_ve_karekod_okuyucu_bileseni():
         <script>
         (function() {
             const doc = window.parent.document;
-            let aktifStream = null;
-            let taramaZamanlayici = null;
             let okuyucu = null;
             let gizliDosya = null;
-            let gizliVideo = null;
             let gizliCanvas = null;
             let jsQrYukleniyor = false;
             let ocrYukleniyor = false;
@@ -463,7 +460,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 }
 
                 if (aktarildi) {
-                    durumBildir("Veriler form kutularına aktarıldı.", "#0f766e");
+                    durumBildir("QR okundu ve ilgili kutulara yazıldı.", "#0f766e");
                 }
                 return aktarildi;
             }
@@ -549,29 +546,15 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 }
 
                 if (yazildi) {
-                    durumBildir("QR okunamadı; resimdeki veriler ilgili kutulara yazıldı.", "#0f766e");
+                    durumBildir("QR okunamadı; resim analiz edildi ve ilgili kutulara yazıldı.", "#0f766e");
                 }
                 return yazildi;
             }
 
-            function kamerayiDurdur() {
-                if (taramaZamanlayici) {
-                    clearInterval(taramaZamanlayici);
-                    taramaZamanlayici = null;
-                }
-                if (aktifStream) {
-                    aktifStream.getTracks().forEach(t => t.stop());
-                    aktifStream = null;
-                }
-                if (gizliVideo) {
-                    gizliVideo.srcObject = null;
-                }
-            }
-
-            function canvasHazirla(kaynak, maxBoyut = 1400) {
+            function canvasHazirla(kaynak, maxBoyut = 1600) {
                 if (!gizliCanvas) return null;
-                const w = kaynak.videoWidth || kaynak.naturalWidth || kaynak.width || 0;
-                const h = kaynak.videoHeight || kaynak.naturalHeight || kaynak.height || 0;
+                const w = kaynak.naturalWidth || kaynak.width || 0;
+                const h = kaynak.naturalHeight || kaynak.height || 0;
                 if (!w || !h) return null;
                 const olcek = Math.min(1, maxBoyut / Math.max(w, h));
                 gizliCanvas.width = Math.max(1, Math.round(w * olcek));
@@ -615,7 +598,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                         resolve(false);
                         return;
                     }
-                    durumBildir("QR okunamadı, resimdeki yazılar okunuyor...", "#164e63");
+                    durumBildir("QR okunamadı, resim analiz ediliyor...", "#164e63");
                     ocrYukle(async (Tesseract) => {
                         if (!Tesseract) {
                             resolve(false);
@@ -632,22 +615,19 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 });
             }
 
-            async function karedeOkumaYap(kaynak, ocrYedek = false) {
-                if (!kaynak) return false;
+            async function cekilenResmiAnalizEt(img) {
+                if (!img) return false;
                 if (okuyucu) {
                     try {
-                        const sonuc = await okuyucu.detect(kaynak);
+                        const sonuc = await okuyucu.detect(img);
                         if (sonuc && sonuc.length > 0 && sonuc[0].rawValue) {
                             return veriyiFormKutularinaAktar(sonuc[0].rawValue);
                         }
                     } catch (_) {}
                 }
-                const qrOk = await canvasDanJsQrIleOku(kaynak);
+                const qrOk = await canvasDanJsQrIleOku(img);
                 if (qrOk) return true;
-                if (ocrYedek) {
-                    return await canvasDanOcrIleOku(kaynak);
-                }
-                return false;
+                return await canvasDanOcrIleOku(img);
             }
 
             function gizliAraclariHazirla() {
@@ -660,13 +640,13 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     gizliDosya.addEventListener("change", async (e) => {
                         const dosya = e.target.files && e.target.files[0];
                         if (!dosya) return;
-                        durumBildir("Görseldeki veriler okunuyor...", "#164e63");
+                        durumBildir("Çekilen resim inceleniyor...", "#164e63");
                         const img = new Image();
                         const url = URL.createObjectURL(dosya);
                         img.onload = async () => {
-                            const ok = await karedeOkumaYap(img, true);
+                            const ok = await cekilenResmiAnalizEt(img);
                             if (!ok) {
-                                durumBildir("QR veya resim metni okunamadı; daha net bir görsel deneyin.", "#b45309");
+                                durumBildir("QR veya resim verisi okunamadı; daha net çekim deneyin.", "#b45309");
                             }
                             URL.revokeObjectURL(url);
                             gizliDosya.value = "";
@@ -676,15 +656,6 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     doc.body.appendChild(gizliDosya);
                 }
 
-                if (!gizliVideo) {
-                    gizliVideo = doc.createElement("video");
-                    gizliVideo.setAttribute("playsinline", "true");
-                    gizliVideo.setAttribute("autoplay", "true");
-                    gizliVideo.muted = true;
-                    gizliVideo.style.display = "none";
-                    doc.body.appendChild(gizliVideo);
-                }
-
                 if (!gizliCanvas) {
                     gizliCanvas = doc.createElement("canvas");
                     gizliCanvas.style.display = "none";
@@ -692,42 +663,8 @@ def kamera_ve_karekod_okuyucu_bileseni():
                 }
             }
 
-            async function dogrudanKamerayiTetikle() {
+            function dogrudanResimCekmeyiAc() {
                 gizliAraclariHazirla();
-                kamerayiDurdur();
-
-                if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-                    try {
-                        aktifStream = await navigator.mediaDevices.getUserMedia({
-                            video: { facingMode: { ideal: "environment" } },
-                            audio: false
-                        });
-                        gizliVideo.srcObject = aktifStream;
-                        await gizliVideo.play();
-                        durumBildir("Kamera ile karekod aranıyor...", "#164e63");
-
-                        let deneme = 0;
-                        taramaZamanlayici = setInterval(async () => {
-                            deneme += 1;
-                            if (gizliVideo.readyState >= 2) {
-                                const bulundu = await karedeOkumaYap(gizliVideo, false);
-                                if (bulundu) {
-                                    kamerayiDurdur();
-                                } else if (deneme >= 12) {
-                                    const ocrBuldu = await canvasDanOcrIleOku(gizliVideo);
-                                    kamerayiDurdur();
-                                    if (!ocrBuldu) {
-                                        durumBildir("Veri okunamadı, görsel seçebilirsiniz.", "#b45309");
-                                    }
-                                }
-                            }
-                        }, 500);
-                        return;
-                    } catch (_) {
-                        kamerayiDurdur();
-                    }
-                }
-
                 gizliDosya.click();
             }
 
@@ -738,7 +675,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     btn.addEventListener("click", function(e) {
                         e.preventDefault();
                         e.stopPropagation();
-                        dogrudanKamerayiTetikle();
+                        dogrudanResimCekmeyiAc();
                     }, true);
                 });
             }
@@ -2461,7 +2398,7 @@ def fatura_giris_ekrani_bileseni():
                 "📷",
                 key=f"giris_kamera_btn_{rev}",
                 use_container_width=False,
-                help="Kamera ile fatura / karekod oku",
+                help="Resim çek ve QR / belge verisini oku",
             )
 
         c1, c2 = st.columns([1.1, 1.1], gap="small")
