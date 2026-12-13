@@ -1241,17 +1241,18 @@ def apply_styles():
         .ozet-tablo-wrap {
             width: 100%;
             overflow-x: auto;
-            border-radius: 12px;
+            border-radius: 10px;
             border: 1px solid #e2e8f0;
             background: #ffffff;
             margin-top: 8px;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+            box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
             -webkit-overflow-scrolling: touch;
         }
         .ozet-tablo {
             width: 100%;
             border-collapse: collapse;
             font-size: 13px;
+            background: #ffffff;
         }
         .ozet-tablo thead tr {
             background-color: #164e63;
@@ -1260,19 +1261,36 @@ def apply_styles():
         }
         .ozet-tablo th,
         .ozet-tablo td {
-            padding: 10px 12px;
+            padding: 8px 10px;
             border-bottom: 1px solid #f1f5f9;
             white-space: nowrap;
-            color: #1e293b;
+            color: #0f172a;
         }
         .ozet-tablo th {
             color: #ffffff;
+            font-weight: 700;
+        }
+        .ozet-tablo tbody tr {
+            background-color: #ffffff;
         }
         .ozet-tablo tbody tr:nth-child(even) {
             background-color: #f8fafc;
         }
         .ozet-tablo tbody tr:hover {
             background-color: #f0fdfa;
+        }
+        .ozet-tablo tbody tr:last-child td {
+            border-bottom: none;
+        }
+        .ozet-liste-ozet-kutu {
+            margin-top: 10px;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 10px 12px;
+            display: flex;
+            justify-content: flex-end;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
         }
         .num-col {
             text-align: right !important;
@@ -1790,7 +1808,7 @@ def fatura_giris_ekrani_bileseni():
         with k2:
             birim_str = st.selectbox("Birim", BIRIM_SECENEKLERI, key=k_birim)
         with k3:
-            fiyat_str = st.text_input("Alış Fiyatı (₺)", placeholder="0,00", key=k_fiyat)
+            fiyat_str = st.text_input("Alış Fiyat(₺)", placeholder="0,00", key=k_fiyat)
         with k4:
             kdv_str = st.text_input("KDV (%)", placeholder="0,00", key=k_kdv)
 
@@ -2141,13 +2159,13 @@ def fatura_giris_ekrani_bileseni():
 
                         kalem_satirlari_html = "".join(
                             f"""<tr>
-<td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{baslik_harfleri_buyut(k['stok_adi'])}</td>
-<td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
-<td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{baslik_harfleri_buyut(k['stok_adi'])}</td>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
 </tr>"""
                             for k in (b.get("kalemler") or [])
                         ) or """<tr>
-<td colspan="3" style="padding:8px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
+<td colspan="3" style="padding:10px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
 </tr>"""
 
                         with st.container(border=True):
@@ -2181,32 +2199,32 @@ def fatura_giris_ekrani_bileseni():
 
                             st.markdown(
                                 f"""<div style="font-size:12px; color:#334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:6px 0 6px 0;">
-<span>📌 Durum: <strong>{b['durum']}</strong></span>
+<span>📌 Durum: <strong style="color:#0f766e;">{b['durum']}</strong></span>
 <span>💰 Genel Toplam: <strong style="color:#0f766e;">₺ {format_tr(genel_top_b)}</strong></span>
 </div>
 <details style="border-top:1px solid #e2e8f0; padding-top:8px; margin-top:4px;">
 <summary style="list-style:none; cursor:pointer; font-size:12px; font-weight:700; color:#0f766e;">
 &gt; Detay &amp; İşlem
 </summary>
-<div style="margin-top:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px; font-size:12px; color:#1e293b;">
-<div style="display:flex; justify-content:space-between; border-bottom:1px dashed #cbd5e1; padding-bottom:8px; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+<div style="margin-top:8px; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:12px; font-size:12.5px; color:#0f172a;">
+<div style="display:flex; justify-content:space-between; border-bottom:1px dashed #cbd5e1; padding-bottom:8px; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
 <div>
-<div style="font-weight:700; color:#0f172a; font-size:13px;">{belge_tur.upper()}</div>
-<div style="color:#475569; margin-top:2px;">Belge No: <strong>{b['belge_no']}</strong></div>
-<div style="color:#475569;">Cari: <strong>{cari_ad}</strong></div>
+<div style="font-weight:700; color:#0f172a; font-size:13.5px;">{belge_tur.upper()}</div>
+<div style="color:#0f172a; margin-top:2px;">Belge No: <strong>{b['belge_no']}</strong></div>
+<div style="color:#0f172a;">Cari: <strong>{cari_ad}</strong></div>
 </div>
 <div style="text-align:right;">
-<div style="color:#475569;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
+<div style="color:#0f172a;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
 <div style="color:#0f766e; font-weight:700; margin-top:2px;">{b.get('durum') or 'STOK İŞLENDİ'}</div>
 </div>
 </div>
 <div style="overflow-x:auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;">
-<table style="width:100%; border-collapse:collapse; font-size:11.5px;">
+<table style="width:100%; border-collapse:collapse; font-size:12px;">
 <thead>
-<tr style="background:#f1f5f9; color:#334155;">
-<th style="padding:6px 8px; text-align:left;">Ürün / Kalem</th>
-<th style="padding:6px 8px; text-align:right;">Miktar × Fiyat</th>
-<th style="padding:6px 8px; text-align:right;">Tutar</th>
+<tr style="background:#164e63; color:#ffffff;">
+<th style="padding:8px 10px; text-align:left; color:#ffffff;">Ürün / Kalem</th>
+<th style="padding:8px 10px; text-align:right; color:#ffffff;">Miktar × Fiyat</th>
+<th style="padding:8px 10px; text-align:right; color:#ffffff;">Tutar</th>
 </tr>
 </thead>
 <tbody>
@@ -2214,19 +2232,19 @@ def fatura_giris_ekrani_bileseni():
 </tbody>
 </table>
 </div>
-<div style="margin-top:8px; display:flex; justify-content:flex-end;">
-<table style="width:240px; max-width:100%; border-collapse:collapse; font-size:12px;">
+<div style="margin-top:10px; display:flex; justify-content:flex-end;">
+<table style="width:250px; max-width:100%; border-collapse:collapse; font-size:12.5px;">
 <tr>
-<td style="padding:3px 6px; text-align:left; color:#334155;">Ara Toplam</td>
-<td style="padding:3px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
+<td style="padding:4px 6px; text-align:left; color:#334155;">Ara Toplam</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
 </tr>
 <tr>
-<td style="padding:3px 6px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
-<td style="padding:3px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
+<td style="padding:4px 6px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
 </tr>
 <tr style="background:#e2e8f0;">
-<td style="padding:5px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
-<td style="padding:5px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
+<td style="padding:6px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
+<td style="padding:6px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
 </tr>
 </table>
 </div>
@@ -2244,16 +2262,21 @@ def fatura_giris_ekrani_bileseni():
                     ) or "-"
                     satirlar_html.append(
                         f"<tr>"
-                        f"<td><strong>{b['belge_no']}</strong><br><span style=\"font-size:11px;color:#64748b;\">{b.get('belge_turu') or 'Alış Faturası'}</span></td>"
+                        f"<td><strong>{b['belge_no']}</strong><br><span style=\"font-size:11px;color:#475569;\">{b.get('belge_turu') or 'Alış Faturası'}</span></td>"
                         f"<td>{_tarih_tr(b.get('islem_tarihi'))}</td>"
                         f"<td>{cari_ad}</td>"
                         f"<td style=\"white-space:normal;min-width:160px;\">{kalem_ozet}</td>"
                         f"<td class=\"num-col\">₺ {format_tr(b.get('ara_toplam', 0.0))}</td>"
-                        f"<td class=\"num-col\">%{format_tr(b.get('kdv_orani', 0.0))}<br><span style=\"font-size:11px;color:#64748b;\">₺ {format_tr(b.get('kdv_tutari', 0.0))}</span></td>"
-                        f"<td>{b.get('durum') or 'STOK İŞLENDİ'}</td>"
+                        f"<td class=\"num-col\">%{format_tr(b.get('kdv_orani', 0.0))}<br><span style=\"font-size:11px;color:#475569;\">₺ {format_tr(b.get('kdv_tutari', 0.0))}</span></td>"
+                        f"<td style=\"color:#0f766e;font-weight:700;\">{b.get('durum') or 'STOK İŞLENDİ'}</td>"
                         f"<td class=\"num-col\"><strong>₺ {format_tr(b.get('genel_toplam', 0.0))}</strong></td>"
                         f"</tr>"
                     )
+
+                liste_ara_top = sum(float(b.get("ara_toplam") or 0.0) for b in filtrelenen)
+                liste_kdv_top = sum(float(b.get("kdv_tutari") or 0.0) for b in filtrelenen)
+                liste_genel_top = sum(float(b.get("genel_toplam") or 0.0) for b in filtrelenen)
+
                 st.markdown(
                     f"""<div class="ozet-tablo-wrap">
 <table class="ozet-tablo">
@@ -2272,6 +2295,22 @@ def fatura_giris_ekrani_bileseni():
 <tbody>
 {"".join(satirlar_html)}
 </tbody>
+</table>
+</div>
+<div class="ozet-liste-ozet-kutu">
+<table style="width:280px; max-width:100%; border-collapse:collapse; font-size:13px;">
+<tr>
+<td style="padding:4px 6px; text-align:left; color:#334155;">Ara Toplam</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(liste_ara_top)}</td>
+</tr>
+<tr>
+<td style="padding:4px 6px; text-align:left; color:#334155;">KDV Toplamı</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(liste_kdv_top)}</td>
+</tr>
+<tr style="background:#e2e8f0;">
+<td style="padding:6px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
+<td style="padding:6px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(liste_genel_top)}</td>
+</tr>
 </table>
 </div>""",
                     unsafe_allow_html=True,
