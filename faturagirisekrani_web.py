@@ -1222,6 +1222,8 @@ def belgeyi_veritabanindan_sil(belge_id):
 
 
 
+import streamlit as st
+
 def apply_styles():
     st.markdown(
         """
@@ -1238,11 +1240,6 @@ def apply_styles():
             max-width: 100% !important;
             padding: 0.75rem 0.75rem 5rem 0.75rem !important;
         }
-        /* iPhone otomatik yakınlaştırmayı (zoom) ve kutu büyümesini engeller */
-input, select, textarea {
-    font-size: 16px !important;
-}
-
 
         /* Üst özet kartı */
         .sg-hero-box {
@@ -1314,7 +1311,7 @@ input, select, textarea {
             word-break: break-word;
         }
 
-        /* Liste panelleri ve tam ekran modu */
+        /* Liste panelleri ve tam ekran modu (Üst menünün altına girmeyi engelleyen yapı) */
         .sg-scroll-panel {
             max-height: 490px;
             overflow-y: auto;
@@ -1324,16 +1321,6 @@ input, select, textarea {
             border-radius: 12px;
             background: #f8fafc;
             padding: 8px;
-            -webkit-overflow-scrolling: touch;
-        }
-        .sg-tam-ekran-liste {
-            max-height: calc(100vh - 180px);
-            overflow-y: auto;
-            overflow-x: hidden;
-            border: 1px solid #cbd5e1;
-            border-radius: 12px;
-            background: #f8fafc;
-            padding: 8px 10px;
             -webkit-overflow-scrolling: touch;
         }
         .sg-sabit-filtre-kutu {
@@ -1348,42 +1335,64 @@ input, select, textarea {
             background-color: #f4f6f8 !important;
             padding: 6px 4px 8px 4px !important;
             border-bottom: 1px solid #cbd5e1 !important;
+            margin-bottom: 8px !important;
+            position: relative !important;
+            z-index: 20 !important;
         }
+
+        /* Tam ekran modunda sadece sabit üst kutu ve ayrı kayan 4 kartlık liste kalır */
         body.sg-tam-ekran-liste-modu .main .block-container {
             max-width: 100% !important;
             width: 100% !important;
-            padding: 0 8px 5rem 8px !important;
+            padding: 6px 8px 5rem 8px !important;
         }
-        body.sg-tam-ekran-liste-modu .main .block-container > div > div > div:not(:has(.sg-sabit-ust-kutu)):not(:has(.sg-tam-ekran-liste)):not(:has(.ozet-tablo-wrap)) {
+        body.sg-tam-ekran-liste-modu .main .block-container > div > div > div:not(:has(.sg-sabit-ust-kutu)):not(:has([data-testid="stVerticalBlockBorderWrapper"])):not(:has(.ozet-tablo-wrap)) {
             display: none !important;
         }
-        body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
-            position: fixed !important;
-            top: 5px !important;
-            left: 0 !important;
-            right: 0 !important;
-            width: 100vw !important;
-            z-index: 9999 !important;
-            padding: 6px 10px !important;
-            background-color: #f4f6f8 !important;
-            border-bottom: 1px solid #cbd5e1 !important;
-            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10) !important;
+
+        /* 4 Kartlık Kayan Kutu Çerçevesi */
+        div[data-testid="stVerticalBlockBorderWrapper"] {
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 14px !important;
+            background-color: #f8fafc !important;
+            padding: 8px !important;
+            box-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.04) !important;
         }
-        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-            margin-top: 20px !important;
-            max-height: calc(100vh - 66px) !important;
-            overflow-y: auto !important;
+
+        /* Mobil Kart Tasarımı */
+        .fatura-kart {
+            background-color: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 13px 44px 13px 13px;
+            margin-bottom: 8px;
+            box-shadow: 0 2px 4px rgba(15, 23, 42, 0.04);
         }
-        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste > div:empty,
-        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste [data-testid="stVerticalBlock"] > div:empty,
-        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste [data-testid="stVerticalBlockBorderWrapper"]:empty,
-        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste .stMarkdown:has(div:empty),
-        body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste div[data-testid="stMarkdownContainer"]:has(p:empty) {
-            display: none !important;
-            height: 0 !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            border: none !important;
+        .kart-baslik {
+            font-weight: 700;
+            font-size: 14.5px;
+            color: #0f172a;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 3px;
+        }
+        .kart-alt-bilgi {
+            font-size: 12.5px;
+            color: #64748b;
+            margin-bottom: 6px;
+        }
+        .kart-satir {
+            font-size: 12.5px;
+            color: #334155;
+            margin-bottom: 3px;
+        }
+        .detay-link {
+            color: #0f766e;
+            font-weight: 700;
+            font-size: 12.5px;
+            margin-top: 6px;
+            display: inline-block;
         }
 
         /* Genel buton stilleri */
@@ -1497,8 +1506,9 @@ input, select, textarea {
             z-index: 5 !important;
             width: 36px !important;
             margin-left: auto !important;
-            margin-top: -112px !important;
-            margin-bottom: 78px !important;
+            margin-right: 8px !important;
+            margin-top: -96px !important;
+            margin-bottom: 64px !important;
             display: flex !important;
             justify-content: flex-end !important;
             align-items: center !important;
@@ -1511,203 +1521,6 @@ input, select, textarea {
 
         /* Geniş ekran / geri butonları */
         div[class*="st-key-giris_genis_ekran_btn_"] button {
-            background-color: #ffffff !important;
-            border: 2.5px solid #0f172a !important;
-            border-radius: 10px !important;
-            color: #0f172a !important;
-            width: 100% !important;
-            min-width: 40px !important;
-            height: 40px !important;
-            min-height: 40px !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            font-size: 24px !important;
-            font-weight: 900 !important;
-            line-height: 1 !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16) !important;
-            transition: transform 0.12s ease, background-color 0.15s ease !important;
-        }
-        div[class*="st-key-giris_genis_ekran_btn_"] button:hover,
-        div[class*="st-key-giris_genis_ekran_btn_"] button:focus {
-            background-color: #f1f5f9 !important;
-            border-color: #000000 !important;
-            color: #000000 !important;
-        }
-        div[class*="st-key-giris_genis_ekran_btn_"] button:active {
-            transform: scale(0.95) !important;
-            background-color: #e2e8f0 !important;
-        }
-        div[class*="st-key-giris_tam_ekran_geri_"] button {
-            background-color: #164e63 !important;
-            border: 1.5px solid #164e63 !important;
-            border-radius: 10px !important;
-            color: #ffffff !important;
-            width: 100% !important;
-            min-width: 40px !important;
-            height: 40px !important;
-            min-height: 40px !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            font-size: 20px !important;
-            font-weight: 700 !important;
-            line-height: 1 !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            box-shadow: 0 2px 6px rgba(22, 78, 99, 0.2) !important;
-            transition: transform 0.12s ease, background-color 0.15s ease !important;
-        }
-        div[class*="st-key-giris_tam_ekran_geri_"] button:hover,
-        div[class*="st-key-giris_tam_ekran_geri_"] button:focus {
-            background-color: #0f766e !important;
-            border-color: #0f766e !important;
-            color: #ffffff !important;
-        }
-        div[class*="st-key-giris_tam_ekran_geri_"] button:active {
-            transform: scale(0.95) !important;
-        }
-
-        /* Kalem satırı ve form alanları */
-        .sg-item-row {
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 8px 10px;
-            margin-bottom: 6px;
-            font-size: 12px;
-            color: #1e293b;
-            min-width: 0;
-            word-break: break-word;
-        }
-        div[data-testid="stTextInput"] input,
-        div[data-testid="stNumberInput"] input,
-        div[data-baseweb="select"] > div,
-        div[data-baseweb="select"] span,
-        label {
-            min-width: 0 !important;
-        }
-        div[data-baseweb="select"] span {
-            overflow: hidden !important;
-            text-overflow: ellipsis !important;
-        }
-        div[data-testid="stDateInput"] > div > div {
-            min-width: 0 !important;
-        }
-        div[data-testid="stDateInput"] input {
-            padding: 0 4px 0 8px !important;
-            font-size: 12.5px !important;
-        }
-
-        /* Mobil düzenlemeler */
-        @media screen and (max-width: 480px) {
-            .main .block-container {
-                padding: 8px 6px 5.5rem 6px !important;
-            }
-            [data-testid="stHorizontalBlock"] {
-                display: flex !important;
-                flex-direction: row !important;
-                flex-wrap: nowrap !important;
-                align-items: flex-start !important;
-                gap: 4px !important;
-                width: 100% !important;
-            }
-            [data-testid="stHorizontalBlock"] > div {
-                flex: 1 1 0 !important;
-                min-width: 0 !important;
-            }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_genis_ekran_btn_"]),
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_tam_ekran_geri_"]) {
-                flex: 0 0 42px !important;
-                min-width: 42px !important;
-                max-width: 42px !important;
-                align-self: center !important;
-            }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]),
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_duzenle_"]) {
-                flex: 0 0 40px !important;
-                min-width: 40px !important;
-            }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-giris_klm_sil_"]) {
-                flex: 0 0 46px !important;
-                min-width: 46px !important;
-            }
-            div[data-testid="stDateInput"] input {
-                font-size: 12px !important;
-                padding: 0 2px 0 6px !important;
-            }
-            .sg-hero-box {
-                padding: 11px 8px !important;
-                border-radius: 12px !important;
-            }
-            .sg-hero-lbl {
-                font-size: 9px !important;
-            }
-            .sg-hero-val {
-                font-size: 11.5px !important;
-            }
-            .sg-header-bar {
-                padding: 8px 10px !important;
-                font-size: 11px !important;
-            }
-            .sg-total-strip {
-                font-size: 11px !important;
-                padding: 8px 7px !important;
-            }
-            .sg-scroll-panel {
-                max-height: 470px !important;
-                padding: 6px !important;
-            }
-            .sg-tam-ekran-liste {
-                max-height: calc(100vh - 175px) !important;
-                padding: 6px !important;
-            }
-            body.sg-tam-ekran-liste-modu .sg-sabit-ust-kutu {
-                top: 5px !important;
-            }
-            body.sg-tam-ekran-liste-modu .sg-tam-ekran-liste {
-                margin-top: 20px !important;
-                max-height: calc(100vh - 66px) !important;
-                overflow-y: auto !important;
-            }
-            .kat-rozet {
-                font-size: 9px !important;
-                padding: 2px 6px !important;
-            }
-            .ozet-tablo {
-                min-width: 680px !important;
-                font-size: 10px !important;
-            }
-            .ozet-tablo th,
-            .ozet-tablo td {
-                padding: 5px 6px !important;
-            }
-            div[data-testid="stTextInput"] input,
-            div[data-testid="stNumberInput"] input,
-            div[data-baseweb="select"] > div {
-                font-size: 12px !important;
-            }
-            div.stButton > button:not(.kalem-btn-ozel) {
-                width: 100% !important;
-                min-width: 0 !important;
-                font-size: 10.5px !important;
-                padding: 6px 4px !important;
-                white-space: nowrap !important;
-            }
-            div[class*="st-key-giris_genis_ekran_btn_"] button,
-            div[class*="st-key-giris_tam_ekran_geri_"] button {
-                width: 38px !important;
-                min-width: 38px !important;
-                height: 38px !important;
-                min-height: 38px !important;
-            }
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
 
 
 
