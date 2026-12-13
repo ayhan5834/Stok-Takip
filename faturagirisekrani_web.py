@@ -1940,7 +1940,7 @@ def fatura_giris_ekrani_bileseni():
 </tr>"""
 
                         with st.container(border=True):
-                            kart_ust_sol, kart_ust_sag = st.columns([4.2, 2.4], gap="small")
+                            kart_ust_sol, kart_ust_sag = st.columns([4.4, 2.2], gap="small")
                             with kart_ust_sol:
                                 st.markdown(
                                     f"""<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
