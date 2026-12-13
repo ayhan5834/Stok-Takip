@@ -1238,6 +1238,11 @@ def apply_styles():
             max-width: 100% !important;
             padding: 0.75rem 0.75rem 5rem 0.75rem !important;
         }
+        /* iPhone otomatik yakınlaştırmayı (zoom) ve kutu büyümesini engeller */
+input, select, textarea {
+    font-size: 16px !important;
+}
+
 
         /* Üst özet kartı */
         .sg-hero-box {
