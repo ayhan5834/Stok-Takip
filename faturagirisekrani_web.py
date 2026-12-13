@@ -852,7 +852,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                 return yazildi;
             }}
 
-            function canvasHazirla(kaynak, maxBoyut, kontrast) {{
+            function canvasHazirla(kaynak, maxBoyut, kontrast, kirpOran = 0) {{
                 if (!gizliCanvas) return null;
 
                 const w = kaynak.naturalWidth || kaynak.width || 0;
@@ -860,20 +860,38 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
                 if (!w || !h) return null;
 
-                const oran = Math.min(1, maxBoyut / Math.max(w, h));
+                const sx = kirpOran > 0 ? Math.round(w * kirpOran) : 0;
+                const sy = kirpOran > 0 ? Math.round(h * kirpOran) : 0;
+                const sw = Math.max(1, w - sx * 2);
+                const sh = Math.max(1, h - sy * 2);
 
-                gizliCanvas.width = Math.round(w * oran);
-                gizliCanvas.height = Math.round(h * oran);
+                const oran = Math.min(1, maxBoyut / Math.max(sw, sh));
+
+                gizliCanvas.width = Math.round(sw * oran);
+                gizliCanvas.height = Math.round(sh * oran);
 
                 const ctx = gizliCanvas.getContext("2d", {{
                     willReadFrequently: true
                 }});
 
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, gizliCanvas.width, gizliCanvas.height);
+
                 ctx.filter = kontrast
-                    ? "grayscale(100%) contrast(210%) brightness(105%)"
+                    ? "grayscale(100%) contrast(145%) brightness(105%)"
                     : "none";
 
-                ctx.drawImage(kaynak, 0, 0, gizliCanvas.width, gizliCanvas.height);
+                ctx.drawImage(
+                    kaynak,
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    0,
+                    0,
+                    gizliCanvas.width,
+                    gizliCanvas.height
+                );
                 ctx.filter = "none";
 
                 return gizliCanvas;
@@ -881,7 +899,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
             async function canvasDanJsQrIleOku(kaynak) {{
                 try {{
-                    const cnv = canvasHazirla(kaynak, 1600, false);
+                    const cnv = canvasHazirla(kaynak, 1600, false, 0);
                     if (!cnv) return false;
 
                     const jsQR = await jsQrYukle();
@@ -906,7 +924,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                 try {{
                     durumBildir("QR bulunamadı. Fatura resmi okunuyor...", "#164e63");
 
-                    const cnv = canvasHazirla(kaynak, 2200, true);
+                    const cnv = canvasHazirla(kaynak, 1800, true, 0.08);
                     if (!cnv) return false;
 
                     const Tesseract = await ocrYukle();
@@ -929,8 +947,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
                     const metin = sonuc && sonuc.data ? sonuc.data.text : "";
                     console.log("OCR sonucu:", metin);
-                    durumBildir(metin.substring(0,150), "#b91c1c"); 
-                    prompt("OCR SONUCU", metin);
+
                     return resimMetnindenAlanlariAyikla(metin);
                 }} catch (hata) {{
                     console.error("OCR hatası:", hata);
