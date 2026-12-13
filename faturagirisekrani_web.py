@@ -440,29 +440,29 @@ def kamera_ve_karekod_okuyucu_bileseni():
 
                 if (!hedefSel) return false;
 
-                const mevcut = normalize(hedefSel.textContent);
-                if (mevcut === normalize(birimAdi)) return true;
+                const mevcutMetin = normalize(hedefSel.textContent);
+                if (mevcutMetin.includes(normalize(birimAdi))) return true;
 
-                hedefSel.dispatchEvent(
-                    new win.MouseEvent("mousedown", {
-                        bubbles: true
-                    })
-                );
+                const tiklanabilir = hedefSel.querySelector('[role="combobox"], div') || hedefSel;
+                ["pointerdown", "mousedown", "click"].forEach(ev => {
+                    tiklanabilir.dispatchEvent(new win.MouseEvent(ev, { bubbles: true, cancelable: true }));
+                });
 
-                win.setTimeout(() => {
-                    const secenekler = doc.querySelectorAll(
-                        '[role="option"], li[role="option"]'
-                    );
-
-                    secenekler.forEach(opt => {
-                        if (
-                            normalize(opt.textContent) ===
-                            normalize(birimAdi)
-                        ) {
-                            opt.click();
-                        }
-                    });
-                }, 180);
+                [120, 280, 500].forEach(gecikme => {
+                    win.setTimeout(() => {
+                        if (normalize(hedefSel.textContent).includes(normalize(birimAdi))) return;
+                        const secenekler = doc.querySelectorAll('[role="option"], li[role="option"], [data-baseweb="menu"] li');
+                        secenekler.forEach(opt => {
+                            const optText = normalize(opt.textContent);
+                            if (optText === normalize(birimAdi) || optText.startsWith(normalize(birimAdi))) {
+                                ["pointerdown", "mousedown", "click"].forEach(ev => {
+                                    opt.dispatchEvent(new win.MouseEvent(ev, { bubbles: true, cancelable: true }));
+                                });
+                                opt.click();
+                            }
+                        });
+                    }, gecikme);
+                });
 
                 return true;
             }
@@ -698,7 +698,7 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     yaz(cariInp, trBaslik(cariEtiket[1]));
                 }
 
-                // İlk satırda "Cari + Ürün" yan yana yazılmışsa ayır
+                // İlk satırdaki cari ve ürün bilgisini ayır
                 if (satirlar.length > 0 && !etiketSatirMi(satirlar[0])) {
                     const ilkSatir = satirlar[0];
                     const urunAyrac = ilkSatir.match(
@@ -817,7 +817,6 @@ def kamera_ve_karekod_okuyucu_bileseni():
                     yaz(fiyatInp, fiyatMatch[1]);
                 }
 
-                // Başlık satırının altındaki değer satırını (ör. "300 mdül 5,000 20") yakala
                 const etiketIndex = satirlar.findIndex(s => etiketSatirMi(s));
                 if (etiketIndex !== -1) {
                     const sonrakiSatir = satirlar.slice(etiketIndex + 1).find(s =>
