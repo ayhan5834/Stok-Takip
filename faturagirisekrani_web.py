@@ -698,7 +698,61 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                 const etiketSatirMi = s =>
                     /^(miktar|m[ıi]ktan|m[ıi]ktar|birim|binim|al[ıi][şs]?fiyat[ıi]?|al[ıi][şs]?\\s*fiyat[ıi]?|fiyat|kdv|ürün|urun|cari|tedarikçi|tedarikci)\\b/i.test(s);
 
-                if (urunInp && dbStoklar.length) {{
+                // 1) İki nokta / eşittir sonrası doğrudan satır değerlerini yakala
+                const tedarikciSatir = metin.match(
+                    /(?:tedarik[cç][ıi]|tedarik|cari|firma|unvan|sat[ıi]c[ıi])[^:\\n=]{0,12}[:=]\\s*([^\\r\\n]+)/i
+                );
+                if (tedarikciSatir && tedarikciSatir[1] && cariInp) {{
+                    const hamCari = tedarikciSatir[1].replace(/[|;]+/g, " ").trim();
+                    const dbEsles = dbCariEsles(hamCari);
+                    yaz(cariInp, dbEsles || trBaslik(hamCari));
+                }}
+
+                const urunSatir = metin.match(
+                    /(?:[üu]r[üu]n|[üu]r[uü]n\\s*ad[ıi]|malzeme|stok|kalem)[^:\\n=]{0,12}[:=]\\s*([^\\r\\n]+)/i
+                );
+                if (urunSatir && urunSatir[1] && urunInp) {{
+                    const hamUrun = urunSatir[1].replace(/[|;]+/g, " ").trim();
+                    const dbEsles = dbStokEsles(hamUrun);
+                    yaz(urunInp, dbEsles ? dbEsles.ad : trBaslik(hamUrun));
+                    if (dbEsles && dbEsles.birim) {{
+                        birimSeciminiGuncelle(dbEsles.birim);
+                    }}
+                }}
+
+                const birimSatir = metin.match(
+                    /(?:birim|binim)[^:\\n=]{0,10}[:=]\\s*([^\\r\\n]+)/i
+                );
+                if (birimSatir && birimSatir[1]) {{
+                    const normB = birimNormalizeEt(birimSatir[1].trim());
+                    if (normB && birimSeciminiGuncelle(normB)) yazildi = true;
+                }}
+
+                const sayiDeseni = /\\d{{1,3}}(?:[.,]\\d{{3}})*(?:[.,]\\d{{1,2}})?|\\d+/;
+
+                const miktarMatch = metin.match(
+                    new RegExp("(?:miktar|m[ıi]ktan|m[ıi]ktar)[^:\\n=0-9]{0,10}[:=]?\\s*(" + sayiDeseni.source + ")", "i")
+                );
+                if (miktarMatch) {{
+                    yaz(miktarInp, miktarMatch[1]);
+                }}
+
+                const fiyatMatch = metin.match(
+                    new RegExp("(?:al[ıi][şs]?\\s*fiyat[ıi]?|birim\\s*fiyat|fiyat)[^:\\n=0-9]{0,10}[:=]?\\s*(" + sayiDeseni.source + ")", "i")
+                );
+                if (fiyatMatch) {{
+                    yaz(fiyatInp, fiyatMatch[1]);
+                }}
+
+                const kdvMatch = metin.match(
+                    /K\\s*D\\s*V[^0-9\\n]{{0,18}}(\\d{{1,2}})\\s*%?/i
+                );
+                if (kdvMatch) {{
+                    yaz(kdvInp, kdvMatch[1]);
+                }}
+
+                // 2) Kayıtlı veritabanı eşleşmeleri (sadece boş kalan alanlara)
+                if (urunInp && !urunInp.value && dbStoklar.length) {{
                     let enIyiStok = null;
                     let enIyiSkor = 0;
                     satirlar.forEach(s => {{
@@ -719,7 +773,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                     }}
                 }}
 
-                if (cariInp && dbCariler.length) {{
+                if (cariInp && !cariInp.value && dbCariler.length) {{
                     let enIyiCari = "";
                     let enIyiSkor = 0;
                     satirlar.slice(0, 5).forEach(s => {{
@@ -735,22 +789,6 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                     if (enIyiCari && enIyiSkor >= 60) {{
                         yaz(cariInp, enIyiCari);
                     }}
-                }}
-
-                const cariEtiket = metin.match(
-                    /(?:tedarikçi|tedarikci|firma|unvan|satıcı|satici)\\s*[:\\-]\\s*([^\\n]+)/i
-                );
-                if (cariEtiket && cariInp && !cariInp.value) {{
-                    const dbEsles = dbCariEsles(cariEtiket[1]);
-                    yaz(cariInp, dbEsles || trBaslik(cariEtiket[1]));
-                }}
-
-                const urunEtiket = metin.match(
-                    /(?:ürün|urun|malzeme|stok|kalem)\\s*[:\\-]\\s*([^\\n]+)/i
-                );
-                if (urunEtiket && urunInp && !urunInp.value) {{
-                    const dbEsles = dbStokEsles(urunEtiket[1]);
-                    yaz(urunInp, dbEsles ? dbEsles.ad : trBaslik(urunEtiket[1]));
                 }}
 
                 const ilkEtiketIdx = satirlar.findIndex(s => etiketSatirMi(s));
@@ -797,22 +835,6 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                     }}
                 }}
 
-                const sayiDeseni = /\\d{{1,3}}(?:[.,]\\d{{3}})*(?:[.,]\\d{{1,2}})?|\\d+/;
-
-                const miktarMatch = metin.match(
-                    new RegExp("(?:miktar|m[ıi]ktan|m[ıi]ktar)\\s*[:=]?\\s*(" + sayiDeseni.source + ")", "i")
-                );
-                if (miktarMatch) {{
-                    yaz(miktarInp, miktarMatch[1]);
-                }}
-
-                const fiyatMatch = metin.match(
-                    new RegExp("(?:al[ıi][şs]?\\s*fiyat[ıi]?|birim\\s*fiyat)\\s*[:=]?\\s*(" + sayiDeseni.source + ")", "i")
-                );
-                if (fiyatMatch) {{
-                    yaz(fiyatInp, fiyatMatch[1]);
-                }}
-
                 const etiketIndex = satirlar.findIndex(s => etiketSatirMi(s));
                 if (etiketIndex !== -1) {{
                     const sonrakiSatir = satirlar.slice(etiketIndex + 1).find(s =>
@@ -829,17 +851,10 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                             /\\d{{1,3}}(?:[.,]\\d{{3}})*(?:[.,]\\d{{1,2}})?|\\d+/g
                         ) || [];
 
-                        if (sayilar.length >= 1) yaz(miktarInp, sayilar[0]);
-                        if (sayilar.length >= 2) yaz(fiyatInp, sayilar[1]);
-                        if (sayilar.length >= 3) yaz(kdvInp, sayilar[2]);
+                        if (sayilar.length >= 1 && miktarInp && !miktarInp.value) yaz(miktarInp, sayilar[0]);
+                        if (sayilar.length >= 2 && fiyatInp && !fiyatInp.value) yaz(fiyatInp, sayilar[1]);
+                        if (sayilar.length >= 3 && kdvInp && !kdvInp.value) yaz(kdvInp, sayilar[2]);
                     }}
-                }}
-
-                const kdvMatch = metin.match(
-                    /K\\s*D\\s*V[^0-9\\n]{{0,18}}(\\d{{1,2}})\\s*%?/i
-                );
-                if (kdvMatch) {{
-                    yaz(kdvInp, kdvMatch[1]);
                 }}
 
                 if (yazildi) {{
@@ -878,7 +893,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                 ctx.fillRect(0, 0, gizliCanvas.width, gizliCanvas.height);
 
                 ctx.filter = kontrast
-                    ? "grayscale(100%) contrast(145%) brightness(105%)"
+                    ? "grayscale(100%) contrast(160%) brightness(108%)"
                     : "none";
 
                 ctx.drawImage(
