@@ -2,13 +2,32 @@ import os
 import re
 import json
 import base64
-import sqlite3
 from datetime import date, datetime
 import streamlit as st
 import streamlit.components.v1 as components
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "stok_takip.db")
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    _PSYCOPG_VER = 3
+except ImportError:
+    psycopg = None
+    dict_row = None
+    _PSYCOPG_VER = 0
+
+try:
+    import psycopg2
+    import psycopg2.extras
+    _PSYCOPG2_OK = True
+except ImportError:
+    psycopg2 = None
+    _PSYCOPG2_OK = False
+
+try:
+    from db_baglanti import get_db_connection as _external_get_db_connection
+except ImportError:
+    _external_get_db_connection = None
+
 BIRIM_SECENEKLERI = ["Adet", "m²", "m³", "mtül", "Kg", "Litre", "Paket", "Kutu", "Metre"]
 
 
@@ -42,170 +61,216 @@ def baslik_harfleri_buyut(metin: str) -> str:
     return " ".join(tr_capitalize_word(parca) for parca in temiz.split(" "))
 
 
+def _resolve_dsn() -> str:
+    for key in ("DATABASE_URL", "SUPABASE_DB_URL", "POSTGRES_URL"):
+        val = os.environ.get(key)
+        if val and str(val).strip():
+            return str(val).strip()
+    try:
+        secrets = st.secrets
+        for section in ("postgres", "supabase", "database", "connections"):
+            sec = secrets.get(section)
+            if isinstance(sec, dict):
+                for key in ("url", "database_url", "dsn"):
+                    if sec.get(key):
+                        return str(sec[key]).strip()
+        for key in ("DATABASE_URL", "SUPABASE_DB_URL", "database_url"):
+            if secrets.get(key):
+                return str(secrets[key]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+class _PgCursorWrapper:
+    def __init__(self, cur, is_v3: bool):
+        self._cur = cur
+        self._is_v3 = is_v3
+
+    @staticmethod
+    def _sql_qmark_to_pg(sql: str) -> str:
+        out = []
+        in_str = False
+        i = 0
+        n = len(sql)
+        while i < n:
+            ch = sql[i]
+            if ch == "'":
+                out.append(ch)
+                if in_str and i + 1 < n and sql[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                in_str = not in_str
+            elif ch == "?" and not in_str:
+                out.append("%s")
+            else:
+                out.append(ch)
+            i += 1
+        return "".join(out)
+
+    def execute(self, sql: str, params=None):
+        query = self._sql_qmark_to_pg(sql)
+        if params is None:
+            self._cur.execute(query)
+        else:
+            self._cur.execute(query, params)
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    @property
+    def lastrowid(self):
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        if isinstance(row, dict):
+            return row.get("id")
+        return row[0]
+
+    def __getattr__(self, name):
+        return getattr(self._cur, name)
+
+
+class _PgConnectionWrapper:
+    def __init__(self, conn, is_v3: bool):
+        self._conn = conn
+        self._is_v3 = is_v3
+
+    def cursor(self):
+        if self._is_v3:
+            cur = self._conn.cursor(row_factory=dict_row)
+        else:
+            cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        return _PgCursorWrapper(cur, self._is_v3)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
 def get_connection():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+    if _external_get_db_connection is not None:
+        conn = _external_get_db_connection()
+        if isinstance(conn, _PgConnectionWrapper):
+            return conn
+        if _PSYCOPG_VER == 3 and hasattr(conn, "info"):
+            return _PgConnectionWrapper(conn, True)
+        if _PSYCOPG2_OK and hasattr(conn, "dsn"):
+            return _PgConnectionWrapper(conn, False)
+        return conn
 
+    dsn = _resolve_dsn()
+    if not dsn:
+        raise RuntimeError("Supabase bağlantı dizesi (DATABASE_URL) bulunamadı.")
 
-def ensure_columns(cur, table_name, expected_cols):
-    cur.execute(f"PRAGMA table_info({table_name})")
-    existing = {row[1] for row in cur.fetchall()}
-    for col_name, col_def in expected_cols.items():
-        if col_name not in existing:
-            cur.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
-
-
-def _cari_alanlarini_uyumla(conn):
-    """Mevcut cari verilerine dokunmadan eksik alanlari ekler ve bos karsiliklarini doldurur."""
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cariler'").fetchone():
-        return
-    alanlar = {r[1] for r in conn.execute('PRAGMA table_info("cariler")')}
-    for ad, tip in (("unvan", "TEXT"), ("ticari_unvan", "TEXT"),
-                    ("grup", "TEXT"), ("grubu", "TEXT"), ("bakiye", "REAL DEFAULT 0.0")):
-        if ad not in alanlar:
-            conn.execute(f'ALTER TABLE "cariler" ADD COLUMN "{ad}" {tip}')
-    # Iki ayni anlami tasiyan sutundan bos olana digerini kopyala.
-    conn.execute("""UPDATE cariler SET
-        unvan = CASE WHEN TRIM(COALESCE(unvan,'')) = '' THEN ticari_unvan ELSE unvan END,
-        ticari_unvan = CASE WHEN TRIM(COALESCE(ticari_unvan,'')) = '' THEN unvan ELSE ticari_unvan END,
-        grup = CASE WHEN TRIM(COALESCE(grup,'')) = '' THEN grubu ELSE grup END,
-        grubu = CASE WHEN TRIM(COALESCE(grubu,'')) = '' THEN grup ELSE grubu END
-        WHERE TRIM(COALESCE(unvan,'')) = '' OR TRIM(COALESCE(ticari_unvan,'')) = ''
-           OR TRIM(COALESCE(grup,'')) = '' OR TRIM(COALESCE(grubu,'')) = ''""")
+    if _PSYCOPG_VER == 3:
+        conn = psycopg.connect(dsn, autocommit=False)
+        return _PgConnectionWrapper(conn, True)
+    if _PSYCOPG2_OK:
+        conn = psycopg2.connect(dsn)
+        return _PgConnectionWrapper(conn, False)
+    raise RuntimeError("psycopg veya psycopg2 kurulu değil.")
 
 
 def init_db():
     conn = get_connection()
     cur = conn.cursor()
-
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS cariler (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            cari_kodu TEXT UNIQUE,
-            unvan TEXT NOT NULL,
-            grup TEXT DEFAULT 'Tedarikçi',
-            vergi_dairesi TEXT,
-            vergi_no TEXT,
-            telefon TEXT,
-            il TEXT,
-            ilce TEXT,
-            adres TEXT,
-            bakiye REAL DEFAULT 0.0
+    try:
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.cariler (
+                id BIGSERIAL PRIMARY KEY,
+                cari_kodu TEXT UNIQUE,
+                cari_adi TEXT,
+                unvan TEXT,
+                ticari_unvan TEXT,
+                grup TEXT NOT NULL DEFAULT 'GENEL',
+                grubu TEXT NOT NULL DEFAULT 'GENEL',
+                vergi_dairesi TEXT,
+                vergi_no TEXT,
+                telefon TEXT,
+                il TEXT,
+                ilce TEXT,
+                adres TEXT,
+                bakiye NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                guncelleme_tarihi TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
         )
-        """
-    )
-    ensure_columns(
-        cur,
-        "cariler",
-        {
-            "cari_kodu": "TEXT",
-            "grup": "TEXT DEFAULT 'Tedarikçi'",
-            "vergi_dairesi": "TEXT",
-            "vergi_no": "TEXT",
-            "telefon": "TEXT",
-            "il": "TEXT",
-            "ilce": "TEXT",
-            "adres": "TEXT",
-            "bakiye": "REAL DEFAULT 0.0",
-        },
-    )
-
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS stok_kartlari (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            stok_kodu TEXT UNIQUE,
-            stok_adi TEXT NOT NULL,
-            birim TEXT DEFAULT 'm²',
-            stok_turu TEXT DEFAULT 'Plaka',
-            miktar REAL DEFAULT 0.0,
-            alis_fiyati REAL DEFAULT 0.0,
-            satis_fiyati REAL DEFAULT 0.0
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.stok_kartlari (
+                id BIGSERIAL PRIMARY KEY,
+                stok_kodu TEXT UNIQUE,
+                stok_adi TEXT NOT NULL,
+                birim TEXT NOT NULL DEFAULT 'm²',
+                kategori TEXT NOT NULL DEFAULT 'Genel',
+                stok_turu TEXT NOT NULL DEFAULT 'Plaka',
+                miktar NUMERIC(14, 3) NOT NULL DEFAULT 0,
+                alis_fiyati NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                satis_fiyati NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                guncelleme_tarihi TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
         )
-        """
-    )
-    ensure_columns(
-        cur,
-        "stok_kartlari",
-        {
-            "stok_kodu": "TEXT",
-            "birim": "TEXT DEFAULT 'm²'",
-            "stok_turu": "TEXT DEFAULT 'Plaka'",
-            "miktar": "REAL DEFAULT 0.0",
-            "alis_fiyati": "REAL DEFAULT 0.0",
-            "satis_fiyati": "REAL DEFAULT 0.0",
-        },
-    )
-
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS stok_giris_belgeleri (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            belge_no TEXT UNIQUE NOT NULL,
-            belge_turu TEXT DEFAULT 'Alış Faturası',
-            islem_tarihi TEXT NOT NULL,
-            vade_tarihi TEXT,
-            cari_id INTEGER,
-            cari_unvan TEXT,
-            ara_toplam REAL DEFAULT 0.0,
-            kdv_orani REAL DEFAULT 0.0,
-            kdv_tutari REAL DEFAULT 0.0,
-            genel_toplam REAL DEFAULT 0.0,
-            durum TEXT DEFAULT 'STOK İŞLENDİ',
-            olusturma_zamani TEXT
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.stok_giris_belgeleri (
+                id BIGSERIAL PRIMARY KEY,
+                belge_no TEXT UNIQUE NOT NULL,
+                belge_turu TEXT NOT NULL DEFAULT 'Alış Faturası',
+                tarih DATE NOT NULL DEFAULT CURRENT_DATE,
+                islem_tarihi DATE NOT NULL DEFAULT CURRENT_DATE,
+                vade_tarihi DATE,
+                cari_id BIGINT REFERENCES public.cariler(id) ON DELETE SET NULL,
+                cari_adi TEXT,
+                cari_unvan TEXT,
+                kdv_haric_tutar NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                ara_toplam NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                kdv_orani NUMERIC(6, 2) NOT NULL DEFAULT 0,
+                kdv_tutari NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                genel_toplam NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                durum TEXT NOT NULL DEFAULT 'STOK İŞLENDİ',
+                olusturma_zamani TEXT,
+                olusturma_tarihi TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
         )
-        """
-    )
-    ensure_columns(
-        cur,
-        "stok_giris_belgeleri",
-        {
-            "belge_turu": "TEXT DEFAULT 'Alış Faturası'",
-            "vade_tarihi": "TEXT",
-            "cari_id": "INTEGER",
-            "cari_unvan": "TEXT",
-            "ara_toplam": "REAL DEFAULT 0.0",
-            "kdv_orani": "REAL DEFAULT 0.0",
-            "kdv_tutari": "REAL DEFAULT 0.0",
-            "genel_toplam": "REAL DEFAULT 0.0",
-            "durum": "TEXT DEFAULT 'STOK İŞLENDİ'",
-            "olusturma_zamani": "TEXT",
-        },
-    )
-
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS stok_giris_kalemleri (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            belge_id INTEGER NOT NULL,
-            stok_id INTEGER,
-            stok_kodu TEXT,
-            stok_adi TEXT NOT NULL,
-            birim TEXT DEFAULT 'm²',
-            miktar REAL NOT NULL,
-            birim_fiyat REAL NOT NULL,
-            tutar REAL NOT NULL
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.stok_giris_kalemleri (
+                id BIGSERIAL PRIMARY KEY,
+                belge_id BIGINT NOT NULL REFERENCES public.stok_giris_belgeleri(id) ON DELETE CASCADE,
+                stok_id BIGINT REFERENCES public.stok_kartlari(id) ON DELETE SET NULL,
+                stok_kodu TEXT,
+                stok_adi TEXT NOT NULL,
+                birim TEXT NOT NULL DEFAULT 'm²',
+                miktar NUMERIC(14, 3) NOT NULL DEFAULT 0,
+                birim_fiyat NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                alis_fiyati NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                tutar NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                satir_toplam NUMERIC(14, 2) NOT NULL DEFAULT 0
+            )
+            """
         )
-        """
-    )
-    ensure_columns(
-        cur,
-        "stok_giris_kalemleri",
-        {
-            "stok_id": "INTEGER",
-            "stok_kodu": "TEXT",
-            "birim": "TEXT DEFAULT 'm²'",
-            "miktar": "REAL DEFAULT 0.0",
-            "birim_fiyat": "REAL DEFAULT 0.0",
-            "tutar": "REAL DEFAULT 0.0",
-        },
-    )
-
-    _cari_alanlarini_uyumla(conn)
-    conn.commit()
-    conn.close()
+        conn.commit()
+    except Exception:
+        conn.rollback()
+    finally:
+        conn.close()
 
 
 def format_tr(val):
@@ -1743,7 +1808,7 @@ def sonraki_belge_no(irsaliyeli=False):
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
-        "SELECT belge_no FROM stok_giris_belgeleri WHERE belge_no LIKE ? ORDER BY id DESC LIMIT 1",
+        "SELECT belge_no FROM public.stok_giris_belgeleri WHERE belge_no LIKE ? ORDER BY id DESC LIMIT 1",
         (like_pattern,),
     )
     row = cur.fetchone()
@@ -1761,10 +1826,12 @@ def get_cariler():
     cur = conn.cursor()
     cur.execute(
         """
-        SELECT id, COALESCE(cari_kodu, '') AS cari_kodu, unvan,
-               COALESCE(grup, 'Tedarikçi') AS grup, COALESCE(bakiye, 0.0) AS bakiye
-        FROM cariler
-        ORDER BY CASE WHEN COALESCE(grup, '') LIKE '%Tedarik%' THEN 0 ELSE 1 END, unvan ASC
+        SELECT id, COALESCE(cari_kodu, '') AS cari_kodu,
+               COALESCE(NULLIF(BTRIM(unvan), ''), NULLIF(BTRIM(ticari_unvan), ''), NULLIF(BTRIM(cari_adi), ''), '') AS unvan,
+               COALESCE(grup, grubu, 'Tedarikçi') AS grup,
+               COALESCE(bakiye, 0) AS bakiye
+        FROM public.cariler
+        ORDER BY CASE WHEN COALESCE(grup, grubu, '') LIKE '%Tedarik%' THEN 0 ELSE 1 END, unvan ASC
         """
     )
     rows = [dict(r) for r in cur.fetchall()]
@@ -1778,9 +1845,9 @@ def get_stoklar():
     cur.execute(
         """
         SELECT id, COALESCE(stok_kodu, '') AS stok_kodu, stok_adi,
-               COALESCE(birim, 'm²') AS birim, COALESCE(miktar, 0.0) AS miktar,
-               COALESCE(alis_fiyati, 0.0) AS alis_fiyati
-        FROM stok_kartlari
+               COALESCE(birim, 'm²') AS birim, COALESCE(miktar, 0) AS miktar,
+               COALESCE(alis_fiyati, 0) AS alis_fiyati
+        FROM public.stok_kartlari
         ORDER BY stok_adi ASC
         """
     )
@@ -1794,21 +1861,28 @@ def get_ozet_ve_gecmis():
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
-        "SELECT COALESCE(SUM(genel_toplam), 0.0) FROM stok_giris_belgeleri WHERE islem_tarihi = ?",
+        "SELECT COALESCE(SUM(genel_toplam), 0) AS top FROM public.stok_giris_belgeleri WHERE COALESCE(islem_tarihi, tarih)::text = ?",
         (bugun_str,),
     )
-    bugun_giris = float(cur.fetchone()[0] or 0.0)
+    r_bugun = cur.fetchone()
+    bugun_giris = float((r_bugun["top"] if isinstance(r_bugun, dict) else r_bugun[0]) or 0.0)
 
-    cur.execute("SELECT COUNT(*), COALESCE(SUM(genel_toplam), 0.0) FROM stok_giris_belgeleri")
+    cur.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(genel_toplam), 0) AS top FROM public.stok_giris_belgeleri")
     row_all = cur.fetchone()
-    belge_adedi = int(row_all[0] or 0)
-    genel_toplam = float(row_all[1] or 0.0)
+    belge_adedi = int((row_all["cnt"] if isinstance(row_all, dict) else row_all[0]) or 0)
+    genel_toplam = float((row_all["top"] if isinstance(row_all, dict) else row_all[1]) or 0.0)
 
     cur.execute(
         """
-        SELECT id, belge_no, belge_turu, islem_tarihi, vade_tarihi,
-               cari_id, cari_unvan, ara_toplam, kdv_orani, kdv_tutari, genel_toplam, durum
-        FROM stok_giris_belgeleri
+        SELECT id, belge_no, COALESCE(belge_turu, 'Alış Faturası') AS belge_turu,
+               COALESCE(islem_tarihi, tarih) AS islem_tarihi, vade_tarihi,
+               cari_id, COALESCE(cari_unvan, cari_adi, 'Genel Tedarikçi') AS cari_unvan,
+               COALESCE(ara_toplam, kdv_haric_tutar, 0) AS ara_toplam,
+               COALESCE(kdv_orani, 0) AS kdv_orani,
+               COALESCE(kdv_tutari, 0) AS kdv_tutari,
+               COALESCE(genel_toplam, 0) AS genel_toplam,
+               COALESCE(durum, 'STOK İŞLENDİ') AS durum
+        FROM public.stok_giris_belgeleri
         ORDER BY id DESC
         """
     )
@@ -1818,8 +1892,11 @@ def get_ozet_ve_gecmis():
     if belgeler:
         cur.execute(
             """
-            SELECT belge_id, stok_adi, miktar, birim, birim_fiyat, tutar
-            FROM stok_giris_kalemleri
+            SELECT belge_id, stok_adi, COALESCE(miktar, 0) AS miktar,
+                   COALESCE(birim, 'm²') AS birim,
+                   COALESCE(birim_fiyat, alis_fiyati, 0) AS birim_fiyat,
+                   COALESCE(tutar, satir_toplam, 0) AS tutar
+            FROM public.stok_giris_kalemleri
             ORDER BY id ASC
             """
         )
@@ -1837,15 +1914,18 @@ def get_ozet_ve_gecmis():
 def get_belge_detay(belge_id):
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("SELECT * FROM stok_giris_belgeleri WHERE id = ?", (belge_id,))
+    cur.execute("SELECT * FROM public.stok_giris_belgeleri WHERE id = ?", (belge_id,))
     belge_row = cur.fetchone()
     if not belge_row:
         conn.close()
         return None, []
     cur.execute(
         """
-        SELECT stok_id, stok_kodu, stok_adi, birim, miktar, birim_fiyat, tutar
-        FROM stok_giris_kalemleri
+        SELECT stok_id, stok_kodu, stok_adi, COALESCE(birim, 'm²') AS birim,
+               COALESCE(miktar, 0) AS miktar,
+               COALESCE(birim_fiyat, alis_fiyati, 0) AS birim_fiyat,
+               COALESCE(tutar, satir_toplam, 0) AS tutar
+        FROM public.stok_giris_kalemleri
         WHERE belge_id = ?
         ORDER BY id ASC
         """,
@@ -1853,29 +1933,35 @@ def get_belge_detay(belge_id):
     )
     kalemler = [dict(r) for r in cur.fetchall()]
     conn.close()
-    return dict(belge_row), kalemler
+    belge_dict = dict(belge_row)
+    if not belge_dict.get("islem_tarihi") and belge_dict.get("tarih"):
+        belge_dict["islem_tarihi"] = belge_dict["tarih"]
+    if not belge_dict.get("cari_unvan") and belge_dict.get("cari_adi"):
+        belge_dict["cari_unvan"] = belge_dict["cari_adi"]
+    return belge_dict, kalemler
 
 
 def _belge_etkilerini_geri_al(cur, belge_id):
-    cur.execute("SELECT cari_id, genel_toplam FROM stok_giris_belgeleri WHERE id = ?", (belge_id,))
+    cur.execute("SELECT cari_id, genel_toplam FROM public.stok_giris_belgeleri WHERE id = ?", (belge_id,))
     eski_belge = cur.fetchone()
     if not eski_belge:
         return
-    cur.execute("SELECT stok_id, miktar FROM stok_giris_kalemleri WHERE belge_id = ?", (belge_id,))
+    cur.execute("SELECT stok_id, miktar FROM public.stok_giris_kalemleri WHERE belge_id = ?", (belge_id,))
     eski_kalemler = cur.fetchall()
     for k in eski_kalemler:
         if k["stok_id"]:
             cur.execute(
                 """
-                UPDATE stok_kartlari
-                SET miktar = COALESCE(miktar, 0.0) - ?
+                UPDATE public.stok_kartlari
+                SET miktar = COALESCE(miktar, 0) - ?,
+                    guncelleme_tarihi = NOW()
                 WHERE id = ?
                 """,
                 (float(k["miktar"] or 0.0), k["stok_id"]),
             )
     if eski_belge["cari_id"]:
         cur.execute(
-            "UPDATE cariler SET bakiye = COALESCE(bakiye, 0.0) + ? WHERE id = ?",
+            "UPDATE public.cariler SET bakiye = COALESCE(bakiye, 0) + ?, guncelleme_tarihi = NOW() WHERE id = ?",
             (float(eski_belge["genel_toplam"] or 0.0), eski_belge["cari_id"]),
         )
 
@@ -1884,19 +1970,21 @@ def _cari_kaydi_al_veya_olustur(cur, cari_unvan_temiz):
     if not cari_unvan_temiz or tr_lower(cari_unvan_temiz) == "genel tedarikçi":
         return None, "Genel Tedarikçi"
 
-    cur.execute("SELECT id, unvan FROM cariler")
+    cur.execute("SELECT id, COALESCE(unvan, ticari_unvan, cari_adi, '') AS unvan FROM public.cariler")
     for row in cur.fetchall():
         if tr_lower(row["unvan"]) == tr_lower(cari_unvan_temiz):
             return int(row["id"]), baslik_harfleri_buyut(row["unvan"])
 
     cur.execute(
         """
-        INSERT INTO cariler (unvan, ticari_unvan, grup, grubu, bakiye)
-        VALUES (?, ?, 'Tedarikçi', 'Tedarikçi', 0.0)
+        INSERT INTO public.cariler (cari_adi, unvan, ticari_unvan, grup, grubu, bakiye)
+        VALUES (?, ?, ?, 'Tedarikçi', 'Tedarikçi', 0)
+        RETURNING id
         """,
-        (cari_unvan_temiz, cari_unvan_temiz),
+        (cari_unvan_temiz, cari_unvan_temiz, cari_unvan_temiz),
     )
-    return int(cur.lastrowid), cari_unvan_temiz
+    new_id = cur.lastrowid
+    return int(new_id), cari_unvan_temiz
 
 
 def _stok_kaydi_al_veya_olustur(cur, kalem):
@@ -1905,24 +1993,25 @@ def _stok_kaydi_al_veya_olustur(cur, kalem):
     fiyat_val = float(kalem.get("birim_fiyat") or 0.0)
 
     if kalem.get("stok_id"):
-        cur.execute("SELECT id, stok_adi FROM stok_kartlari WHERE id = ?", (int(kalem["stok_id"]),))
+        cur.execute("SELECT id, stok_adi FROM public.stok_kartlari WHERE id = ?", (int(kalem["stok_id"]),))
         row = cur.fetchone()
         if row:
             return int(row["id"]), stok_adi_temiz
 
     if stok_adi_temiz:
-        cur.execute("SELECT id, stok_adi FROM stok_kartlari")
+        cur.execute("SELECT id, stok_adi FROM public.stok_kartlari")
         for row in cur.fetchall():
             if tr_lower(row["stok_adi"]) == tr_lower(stok_adi_temiz):
                 return int(row["id"]), baslik_harfleri_buyut(row["stok_adi"])
 
         stok_kodu = str(kalem.get("stok_kodu") or "").strip()
         if not stok_kodu:
-            cur.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM stok_kartlari")
-            sira = int(cur.fetchone()[0] or 1)
+            cur.execute("SELECT COALESCE(MAX(id), 0) + 1 AS sira FROM public.stok_kartlari")
+            r_sira = cur.fetchone()
+            sira = int((r_sira["sira"] if isinstance(r_sira, dict) else r_sira[0]) or 1)
             while True:
                 aday_kod = f"STK-{sira:04d}"
-                cur.execute("SELECT 1 FROM stok_kartlari WHERE stok_kodu = ? LIMIT 1", (aday_kod,))
+                cur.execute("SELECT 1 FROM public.stok_kartlari WHERE stok_kodu = ? LIMIT 1", (aday_kod,))
                 if not cur.fetchone():
                     stok_kodu = aday_kod
                     break
@@ -1930,12 +2019,14 @@ def _stok_kaydi_al_veya_olustur(cur, kalem):
 
         cur.execute(
             """
-            INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, stok_turu, miktar, alis_fiyati, satis_fiyati)
-            VALUES (?, ?, ?, 'Plaka', 0.0, ?, 0.0)
+            INSERT INTO public.stok_kartlari (stok_kodu, stok_adi, birim, kategori, stok_turu, miktar, alis_fiyati, satis_fiyati)
+            VALUES (?, ?, ?, 'Genel', 'Plaka', 0, ?, 0)
+            RETURNING id
             """,
             (stok_kodu, stok_adi_temiz, birim_temiz, fiyat_val),
         )
-        return int(cur.lastrowid), stok_adi_temiz
+        new_id = cur.lastrowid
+        return int(new_id), stok_adi_temiz
 
     return None, stok_adi_temiz
 
@@ -1964,13 +2055,14 @@ def belgeyi_veritabanina_kaydet(
     genel_toplam = round(ara_toplam + kdv_tutari, 2)
     belge_turu = "İrsaliye" if irsaliyeli else "Alış Faturası"
     vade_str = vade_tarihi.strftime("%Y-%m-%d") if vade_tarihi else islem_tarihi.strftime("%Y-%m-%d")
+    tarih_str = islem_tarihi.strftime("%Y-%m-%d")
 
     conn = get_connection()
     cur = conn.cursor()
     try:
         hedef_cari_id, hedef_cari_unvan = _cari_kaydi_al_veya_olustur(cur, cari_unvan_temiz)
         if hedef_cari_id is None and cari_id:
-            cur.execute("SELECT id, unvan FROM cariler WHERE id = ?", (int(cari_id),))
+            cur.execute("SELECT id, COALESCE(unvan, ticari_unvan, cari_adi, '') AS unvan FROM public.cariler WHERE id = ?", (int(cari_id),))
             c_row = cur.fetchone()
             if c_row:
                 hedef_cari_id = int(c_row["id"])
@@ -1983,22 +2075,26 @@ def belgeyi_veritabanina_kaydet(
 
         if duzenlenen_id is not None:
             _belge_etkilerini_geri_al(cur, duzenlenen_id)
-            cur.execute("DELETE FROM stok_giris_kalemleri WHERE belge_id = ?", (duzenlenen_id,))
+            cur.execute("DELETE FROM public.stok_giris_kalemleri WHERE belge_id = ?", (duzenlenen_id,))
             cur.execute(
                 """
-                UPDATE stok_giris_belgeleri
-                SET belge_no = ?, belge_turu = ?, islem_tarihi = ?, vade_tarihi = ?,
-                    cari_id = ?, cari_unvan = ?, ara_toplam = ?, kdv_orani = ?,
+                UPDATE public.stok_giris_belgeleri
+                SET belge_no = ?, belge_turu = ?, tarih = ?, islem_tarihi = ?, vade_tarihi = ?,
+                    cari_id = ?, cari_adi = ?, cari_unvan = ?,
+                    kdv_haric_tutar = ?, ara_toplam = ?, kdv_orani = ?,
                     kdv_tutari = ?, genel_toplam = ?, durum = 'STOK İŞLENDİ'
                 WHERE id = ?
                 """,
                 (
                     belge_no,
                     belge_turu,
-                    islem_tarihi.strftime("%Y-%m-%d"),
+                    tarih_str,
+                    tarih_str,
                     vade_str,
                     hedef_cari_id,
                     hedef_cari_unvan,
+                    hedef_cari_unvan,
+                    round(ara_toplam, 2),
                     round(ara_toplam, 2),
                     kdv_orani,
                     kdv_tutari,
@@ -2011,20 +2107,25 @@ def belgeyi_veritabanina_kaydet(
         else:
             cur.execute(
                 """
-                INSERT INTO stok_giris_belgeleri (
-                    belge_no, belge_turu, islem_tarihi, vade_tarihi,
-                    cari_id, cari_unvan, ara_toplam, kdv_orani,
+                INSERT INTO public.stok_giris_belgeleri (
+                    belge_no, belge_turu, tarih, islem_tarihi, vade_tarihi,
+                    cari_id, cari_adi, cari_unvan,
+                    kdv_haric_tutar, ara_toplam, kdv_orani,
                     kdv_tutari, genel_toplam, durum, olusturma_zamani
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOK İŞLENDİ', ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOK İŞLENDİ', ?)
+                RETURNING id
                 """,
                 (
                     belge_no,
                     belge_turu,
-                    islem_tarihi.strftime("%Y-%m-%d"),
+                    tarih_str,
+                    tarih_str,
                     vade_str,
                     hedef_cari_id,
                     hedef_cari_unvan,
+                    hedef_cari_unvan,
+                    round(ara_toplam, 2),
                     round(ara_toplam, 2),
                     kdv_orani,
                     kdv_tutari,
@@ -2038,10 +2139,11 @@ def belgeyi_veritabanina_kaydet(
         for k in cozumlenen_kalemler:
             cur.execute(
                 """
-                INSERT INTO stok_giris_kalemleri (
-                    belge_id, stok_id, stok_kodu, stok_adi, birim, miktar, birim_fiyat, tutar
+                INSERT INTO public.stok_giris_kalemleri (
+                    belge_id, stok_id, stok_kodu, stok_adi, birim, miktar,
+                    birim_fiyat, alis_fiyati, tutar, satir_toplam
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     belge_id,
@@ -2051,16 +2153,19 @@ def belgeyi_veritabanina_kaydet(
                     k["birim"],
                     float(k["miktar"]),
                     float(k["birim_fiyat"]),
+                    float(k["birim_fiyat"]),
+                    float(k["tutar"]),
                     float(k["tutar"]),
                 ),
             )
             if k["stok_id"]:
                 cur.execute(
                     """
-                    UPDATE stok_kartlari
+                    UPDATE public.stok_kartlari
                     SET stok_adi = ?,
-                        miktar = COALESCE(miktar, 0.0) + ?,
-                        alis_fiyati = ?
+                        miktar = COALESCE(miktar, 0) + ?,
+                        alis_fiyati = ?,
+                        guncelleme_tarihi = NOW()
                     WHERE id = ?
                     """,
                     (k["stok_adi"], float(k["miktar"]), float(k["birim_fiyat"]), k["stok_id"]),
@@ -2068,20 +2173,17 @@ def belgeyi_veritabanina_kaydet(
 
         if hedef_cari_id:
             cur.execute(
-                "UPDATE cariler SET bakiye = COALESCE(bakiye, 0.0) - ? WHERE id = ?",
+                "UPDATE public.cariler SET bakiye = COALESCE(bakiye, 0) - ?, guncelleme_tarihi = NOW() WHERE id = ?",
                 (genel_toplam, hedef_cari_id),
             )
 
         conn.commit()
         return True, f"{belge_no} başarıyla {mesaj_ek} ve stoklara işlendi."
-    except sqlite3.IntegrityError as exc:
-        conn.rollback()
-        hata = str(exc)
-        if "stok_giris_belgeleri.belge_no" in hata:
-            return False, f"{belge_no} belge numarası zaten kayıtlı. Lütfen yeni numara girin."
-        return False, f"Veritabanı kısıt hatası ({belge_no}): {hata}"
     except Exception as exc:
         conn.rollback()
+        hata = str(exc)
+        if "unique" in hata.lower() or "duplicate" in hata.lower():
+            return False, f"{belge_no} belge numarası zaten kayıtlı. Lütfen yeni numara girin."
         return False, f"Kayıt sırasında hata oluştu: {exc}"
     finally:
         conn.close()
@@ -2091,12 +2193,12 @@ def belgeyi_veritabanindan_sil(belge_id):
     conn = get_connection()
     cur = conn.cursor()
     try:
-        cur.execute("SELECT belge_no FROM stok_giris_belgeleri WHERE id = ?", (belge_id,))
+        cur.execute("SELECT belge_no FROM public.stok_giris_belgeleri WHERE id = ?", (belge_id,))
         row = cur.fetchone()
         belge_no = row["belge_no"] if row else "Belge"
         _belge_etkilerini_geri_al(cur, belge_id)
-        cur.execute("DELETE FROM stok_giris_kalemleri WHERE belge_id = ?", (belge_id,))
-        cur.execute("DELETE FROM stok_giris_belgeleri WHERE id = ?", (belge_id,))
+        cur.execute("DELETE FROM public.stok_giris_kalemleri WHERE belge_id = ?", (belge_id,))
+        cur.execute("DELETE FROM public.stok_giris_belgeleri WHERE id = ?", (belge_id,))
         conn.commit()
         return True, f"{belge_no} silindi ve stok/cari etkileri geri alındı."
     except Exception as exc:
