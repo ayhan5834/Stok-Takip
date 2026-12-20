@@ -55,25 +55,6 @@ def ensure_columns(cur, table_name, expected_cols):
             cur.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
 
 
-def _cari_alanlarini_uyumla(conn):
-    """Mevcut cari verilerine dokunmadan eksik alanlari ekler ve bos karsiliklarini doldurur."""
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cariler'").fetchone():
-        return
-    alanlar = {r[1] for r in conn.execute('PRAGMA table_info("cariler")')}
-    for ad, tip in (("unvan", "TEXT"), ("ticari_unvan", "TEXT"),
-                    ("grup", "TEXT"), ("grubu", "TEXT"), ("bakiye", "REAL DEFAULT 0.0")):
-        if ad not in alanlar:
-            conn.execute(f'ALTER TABLE "cariler" ADD COLUMN "{ad}" {tip}')
-    # Iki ayni anlami tasiyan sutundan bos olana digerini kopyala.
-    conn.execute("""UPDATE cariler SET
-        unvan = CASE WHEN TRIM(COALESCE(unvan,'')) = '' THEN ticari_unvan ELSE unvan END,
-        ticari_unvan = CASE WHEN TRIM(COALESCE(ticari_unvan,'')) = '' THEN unvan ELSE ticari_unvan END,
-        grup = CASE WHEN TRIM(COALESCE(grup,'')) = '' THEN grubu ELSE grup END,
-        grubu = CASE WHEN TRIM(COALESCE(grubu,'')) = '' THEN grup ELSE grubu END
-        WHERE TRIM(COALESCE(unvan,'')) = '' OR TRIM(COALESCE(ticari_unvan,'')) = ''
-           OR TRIM(COALESCE(grup,'')) = '' OR TRIM(COALESCE(grubu,'')) = ''""")
-
-
 def init_db():
     conn = get_connection()
     cur = conn.cursor()
@@ -202,7 +183,6 @@ def init_db():
         },
     )
 
-    _cari_alanlarini_uyumla(conn)
     conn.commit()
     conn.close()
 
@@ -1038,10 +1018,10 @@ def _cari_kaydi_al_veya_olustur(cur, cari_unvan_temiz):
 
     cur.execute(
         """
-        INSERT INTO cariler (unvan, ticari_unvan, grup, grubu, bakiye)
-        VALUES (?, ?, 'Müşteri', 'Müşteri', 0.0)
+        INSERT INTO cariler (unvan, grup, bakiye)
+        VALUES (?, 'Müşteri', 0.0)
         """,
-        (cari_unvan_temiz, cari_unvan_temiz),
+        (cari_unvan_temiz,),
     )
     return int(cur.lastrowid), cari_unvan_temiz
 
