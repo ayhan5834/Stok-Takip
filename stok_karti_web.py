@@ -1,12 +1,27 @@
 import json
+import os
 import re
-import sqlite3
 import pandas as pd
+import psycopg
+from psycopg import errors as pg_errors
 import streamlit as st
 import streamlit.components.v1 as components
 
-DB_PATH = "stok_takip.db"
 BIRIM_SECENEKLERI = ["Adet", "m²", "m³", "mtül", "Kg", "Litre", "Paket", "Kutu", "Metre"]
+
+
+def _get_database_url() -> str:
+    url = ""
+    try:
+        if "DATABASE_URL" in st.secrets:
+            url = str(st.secrets["DATABASE_URL"]).strip()
+    except Exception:
+        url = ""
+    if not url:
+        url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL bulunamadı. Streamlit Secrets veya ortam değişkenini kontrol edin.")
+    return url
 
 
 def tr_lower(metin: str) -> str:
@@ -48,40 +63,12 @@ def format_tr(val) -> str:
 
 
 def get_connection():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS stok_kartlari (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            stok_kodu TEXT UNIQUE,
-            stok_adi TEXT,
-            birim TEXT,
-            kategori TEXT,
-            alis_fiyati REAL DEFAULT 0.0,
-            satis_fiyati REAL DEFAULT 0.0,
-            miktar REAL DEFAULT 0.0,
-            kritik_stok REAL DEFAULT 0.0
-        )
-    """)
-    mevcut_sutunlar = [row[1] for row in conn.execute("PRAGMA table_info(stok_kartlari)").fetchall()]
-    gerekli_sutunlar = {
-        "kategori": "TEXT DEFAULT 'Genel'",
-        "alis_fiyati": "REAL DEFAULT 0.0",
-        "satis_fiyati": "REAL DEFAULT 0.0",
-        "miktar": "REAL DEFAULT 0.0",
-        "kritik_stok": "REAL DEFAULT 0.0",
-        "birim": "TEXT DEFAULT 'Adet'",
-    }
-    for sutun, tip in gerekli_sutunlar.items():
-        if sutun not in mevcut_sutunlar:
-            conn.execute(f"ALTER TABLE stok_kartlari ADD COLUMN {sutun} {tip}")
-    conn.commit()
-    return conn
+    return psycopg.connect(_get_database_url(), prepare_threshold=None)
 
 
 def verileri_getir():
-    conn = get_connection()
-    df = pd.read_sql_query("SELECT * FROM stok_kartlari ORDER BY id DESC", conn)
-    conn.close()
+    with get_connection() as conn:
+        df = pd.read_sql_query("SELECT * FROM public.stok_kartlari ORDER BY id DESC", conn)
     for alt_isim in ["stok_turu", "tur", "grup"]:
         if alt_isim in df.columns and "kategori" not in df.columns:
             df["kategori"] = df[alt_isim]
@@ -823,40 +810,47 @@ div[class*="st-key-kart_tam_ekran_"] button:hover{
                 if not ad_temiz:
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
-                    conn = get_connection()
                     try:
-                        guncel_df = pd.read_sql_query("SELECT stok_kodu FROM stok_kartlari", conn)
-                        kod_kayit = otomatik_kod_uret(guncel_df)
-                        eklendi = False
-                        for _ in range(50):
-                            try:
-                                conn.execute("""
-                                    INSERT INTO stok_kartlari
-                                    (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                                """, (
-                                    kod_kayit, ad_temiz, birim, kat_kayit,
-                                    metni_sayiya_cevir(alis_str), metni_sayiya_cevir(satis_str),
-                                    0.0, metni_sayiya_cevir(kritik_str),
-                                ))
-                                eklendi = True
-                                break
-                            except sqlite3.IntegrityError:
-                                m = re.search(r"(\d+)$", kod_kayit)
-                                yeni_s = (int(m.group(1)) + 1) if m else 1
-                                kod_kayit = f"STK-{yeni_s:04d}"
-                        if not eklendi:
-                            raise sqlite3.IntegrityError("Otomatik kod üretilemedi")
-                        conn.commit()
+                        with get_connection() as conn:
+                            with conn.cursor() as cur:
+                                cur.execute("SELECT stok_kodu FROM public.stok_kartlari")
+                                mevcut_kodlar = [r[0] for r in cur.fetchall()]
+                                guncel_df = pd.DataFrame({"stok_kodu": mevcut_kodlar})
+                                kod_kayit = otomatik_kod_uret(guncel_df)
+                                eklendi = False
+                                for _ in range(50):
+                                    try:
+                                        cur.execute("SAVEPOINT sp_stok_insert")
+                                        cur.execute(
+                                            """
+                                            INSERT INTO public.stok_kartlari
+                                            (stok_kodu, stok_adi, birim, kategori, alis_fiyati, satis_fiyati, miktar, kritik_stok)
+                                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                            """,
+                                            (
+                                                kod_kayit, ad_temiz, birim, kat_kayit,
+                                                metni_sayiya_cevir(alis_str), metni_sayiya_cevir(satis_str),
+                                                0.0, metni_sayiya_cevir(kritik_str),
+                                            ),
+                                        )
+                                        cur.execute("RELEASE SAVEPOINT sp_stok_insert")
+                                        eklendi = True
+                                        break
+                                    except pg_errors.UniqueViolation:
+                                        cur.execute("ROLLBACK TO SAVEPOINT sp_stok_insert")
+                                        m = re.search(r"(\d+)$", kod_kayit)
+                                        yeni_s = (int(m.group(1)) + 1) if m else 1
+                                        kod_kayit = f"STK-{yeni_s:04d}"
+                                if not eklendi:
+                                    raise RuntimeError("Otomatik kod üretilemedi")
+                            conn.commit()
                         st.session_state["_bildirim"] = ("success", f"'{ad_temiz}' ({kod_kayit}) kaydedildi!")
                         formu_hazirla(None)
                         st.rerun()
-                    except sqlite3.IntegrityError:
+                    except pg_errors.UniqueViolation:
                         st.error("Bu stok kodu zaten kayıtlı!")
                     except Exception as exc:
                         st.error(f"Kayıt eklenirken hata oluştu: {exc}")
-                    finally:
-                        conn.close()
 
         with satir1_col2:
             if st.button("✏️ Güncelle", type="primary" if guncelle_primary else "secondary", disabled=guncelle_pasif, use_container_width=True):
@@ -864,39 +858,42 @@ div[class*="st-key-kart_tam_ekran_"] button:hover{
                 if not ad_temiz:
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
-                    conn = get_connection()
                     try:
-                        conn.execute("""
-                            UPDATE stok_kartlari
-                            SET stok_adi=?, birim=?, kategori=?, alis_fiyati=?, satis_fiyati=?, kritik_stok=?
-                            WHERE id=?
-                        """, (
-                            ad_temiz, birim, baslik_harfleri_buyut(kategori) or "Genel",
-                            metni_sayiya_cevir(alis_str), metni_sayiya_cevir(satis_str),
-                            metni_sayiya_cevir(kritik_str), st.session_state["secili_id"],
-                        ))
-                        conn.commit()
+                        with get_connection() as conn:
+                            with conn.cursor() as cur:
+                                cur.execute(
+                                    """
+                                    UPDATE public.stok_kartlari
+                                    SET stok_adi=%s, birim=%s, kategori=%s, alis_fiyati=%s, satis_fiyati=%s, kritik_stok=%s
+                                    WHERE id=%s
+                                    """,
+                                    (
+                                        ad_temiz, birim, baslik_harfleri_buyut(kategori) or "Genel",
+                                        metni_sayiya_cevir(alis_str), metni_sayiya_cevir(satis_str),
+                                        metni_sayiya_cevir(kritik_str), st.session_state["secili_id"],
+                                    ),
+                                )
+                            conn.commit()
                         st.session_state["_bildirim"] = ("success", "Stok kartı güncellendi!")
                         formu_hazirla(None)
                         st.rerun()
-                    except sqlite3.IntegrityError:
+                    except pg_errors.UniqueViolation:
                         st.error("Bu stok kodu başka bir kayıt tarafından kullanılıyor!")
                     except Exception as exc:
                         st.error(f"Güncelleme sırasında hata oluştu: {exc}")
-                    finally:
-                        conn.close()
 
         with satir2_col1:
             if st.button("🗑️ Sil", type="primary" if sil_primary else "secondary", disabled=guncelle_pasif, use_container_width=True):
-                conn = get_connection()
                 try:
-                    conn.execute("DELETE FROM stok_kartlari WHERE id=?", (st.session_state["secili_id"],))
-                    conn.commit()
+                    with get_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("DELETE FROM public.stok_kartlari WHERE id=%s", (st.session_state["secili_id"],))
+                        conn.commit()
                     st.session_state["_bildirim"] = ("warning", "Kayıt silindi.")
                     formu_hazirla(None)
                     st.rerun()
-                finally:
-                    conn.close()
+                except Exception as exc:
+                    st.error(f"Silme sırasında hata oluştu: {exc}")
 
         with satir2_col2:
             st.button("🧹 Temizle", type="secondary", on_click=formu_hazirla, args=(None,), use_container_width=True)
