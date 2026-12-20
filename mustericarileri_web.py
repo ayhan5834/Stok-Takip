@@ -2,12 +2,27 @@ import html
 import json
 import os
 import re
-import sqlite3
 import pandas as pd
+import psycopg
+from psycopg import errors as pg_errors
 import streamlit as st
 import streamlit.components.v1 as components
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stok_takip.db")
+
+def _get_database_url() -> str:
+    url = ""
+    try:
+        if "DATABASE_URL" in st.secrets:
+            url = str(st.secrets["DATABASE_URL"]).strip()
+    except Exception:
+        url = ""
+    if not url:
+        url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError(
+            "DATABASE_URL bulunamadı. Streamlit Secrets veya ortam değişkenini kontrol edin."
+        )
+    return url
 
 
 def tr_lower(metin: str) -> str:
@@ -41,9 +56,7 @@ def baslik_harfleri_buyut(metin: str) -> str:
 
 
 def _get_conn():
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
-    conn.execute("PRAGMA busy_timeout = 30000;")
-    return conn
+    return psycopg.connect(_get_database_url(), prepare_threshold=None)
 
 
 def _normalize_text(val):
@@ -410,88 +423,59 @@ def _cari_oneri_ve_buyuk_harf_aktif_et(cari_onerileri):
 
 
 def _get_table_columns(c):
-    return {row[1]: row for row in c.execute("PRAGMA table_info(cariler)").fetchall()}
+    c.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'cariler'
+        """
+    )
+    return {row[0]: row[0] for row in c.fetchall()}
 
 
 def init_cari_db():
-    conn = _get_conn()
-    c = conn.cursor()
-    c.execute(
-        """
-        CREATE TABLE IF NOT EXISTS cariler (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            cari_kodu TEXT UNIQUE,
-            grubu TEXT DEFAULT 'GENEL',
-            ticari_unvan TEXT NOT NULL,
-            unvan TEXT,
-            yetkili_kisi TEXT,
-            vergi_dairesi TEXT,
-            vergi_no TEXT,
-            telefon TEXT,
-            eposta TEXT,
-            il TEXT,
-            ilce TEXT,
-            mahalle TEXT,
-            cadde TEXT,
-            sokak TEXT,
-            kapi_no TEXT,
-            bakiye REAL DEFAULT 0.0
-        )
-        """
-    )
-    mevcut_sutunlar = _get_table_columns(c)
-    gerekli_sutunlar = {
-        "cari_kodu": "TEXT",
-        "grubu": "TEXT DEFAULT 'GENEL'",
-        "ticari_unvan": "TEXT",
-        "unvan": "TEXT",
-        "yetkili_kisi": "TEXT",
-        "vergi_dairesi": "TEXT",
-        "vergi_no": "TEXT",
-        "telefon": "TEXT",
-        "eposta": "TEXT",
-        "il": "TEXT",
-        "ilce": "TEXT",
-        "mahalle": "TEXT",
-        "cadde": "TEXT",
-        "sokak": "TEXT",
-        "kapi_no": "TEXT",
-        "bakiye": "REAL DEFAULT 0.0",
-    }
-    for sutun, tip in gerekli_sutunlar.items():
-        if sutun not in mevcut_sutunlar:
-            c.execute(f"ALTER TABLE cariler ADD COLUMN {sutun} {tip}")
-
-    mevcut_sutunlar = _get_table_columns(c)
-
-    c.execute(
-        "UPDATE cariler SET ticari_unvan = '' WHERE LOWER(TRIM(COALESCE(ticari_unvan, ''))) = 'none'"
-    )
-    if "unvan" in mevcut_sutunlar:
-        c.execute(
-            "UPDATE cariler SET unvan = '' WHERE LOWER(TRIM(COALESCE(unvan, ''))) = 'none'"
-        )
-        c.execute(
-            """
-            UPDATE cariler
-            SET unvan = COALESCE(NULLIF(TRIM(ticari_unvan), ''), '')
-            WHERE unvan IS NULL OR TRIM(unvan) = ''
-            """
-        )
-        c.execute(
-            """
-            UPDATE cariler
-            SET ticari_unvan = COALESCE(NULLIF(TRIM(unvan), ''), '')
-            WHERE ticari_unvan IS NULL OR TRIM(ticari_unvan) = ''
-            """
-        )
-
-    conn.commit()
-    conn.close()
+    with _get_conn() as conn:
+        with conn.cursor() as c:
+            mevcut_sutunlar = _get_table_columns(c)
+            if not mevcut_sutunlar:
+                return
+            if "ticari_unvan" in mevcut_sutunlar:
+                c.execute(
+                    "UPDATE public.cariler SET ticari_unvan = '' WHERE LOWER(TRIM(COALESCE(ticari_unvan, ''))) = 'none'"
+                )
+            if "unvan" in mevcut_sutunlar:
+                c.execute(
+                    "UPDATE public.cariler SET unvan = '' WHERE LOWER(TRIM(COALESCE(unvan, ''))) = 'none'"
+                )
+            if {"unvan", "ticari_unvan"}.issubset(mevcut_sutunlar):
+                c.execute(
+                    """
+                    UPDATE public.cariler
+                    SET unvan = COALESCE(NULLIF(TRIM(ticari_unvan), ''), '')
+                    WHERE unvan IS NULL OR TRIM(unvan) = ''
+                    """
+                )
+                c.execute(
+                    """
+                    UPDATE public.cariler
+                    SET ticari_unvan = COALESCE(NULLIF(TRIM(unvan), ''), '')
+                    WHERE ticari_unvan IS NULL OR TRIM(ticari_unvan) = ''
+                    """
+                )
+            if {"cari_adi", "ticari_unvan"}.issubset(mevcut_sutunlar):
+                c.execute(
+                    """
+                    UPDATE public.cariler
+                    SET cari_adi = COALESCE(NULLIF(TRIM(ticari_unvan), ''), cari_adi)
+                    WHERE (cari_adi IS NULL OR TRIM(cari_adi) = '')
+                      AND COALESCE(TRIM(ticari_unvan), '') <> ''
+                    """
+                )
+        conn.commit()
 
 
 def _generate_next_code_from_cursor(c):
-    c.execute("SELECT cari_kodu FROM cariler WHERE cari_kodu IS NOT NULL")
+    c.execute("SELECT cari_kodu FROM public.cariler WHERE cari_kodu IS NOT NULL")
     rows = c.fetchall()
     used_nums = set()
     used_codes = set()
@@ -519,26 +503,46 @@ def _generate_next_code_from_cursor(c):
 
 
 def get_next_cari_kodu():
-    conn = _get_conn()
-    c = conn.cursor()
-    try:
-        return _generate_next_code_from_cursor(c)
-    finally:
-        conn.close()
+    with _get_conn() as conn:
+        with conn.cursor() as c:
+            return _generate_next_code_from_cursor(c)
 
 
 def get_all_cariler():
-    conn = _get_conn()
-    df = pd.read_sql_query("SELECT * FROM cariler ORDER BY id DESC", conn)
-    conn.close()
+    with _get_conn() as conn:
+        df = pd.read_sql_query("SELECT * FROM public.cariler ORDER BY id DESC", conn)
     if not df.empty:
-        if "ticari_unvan" not in df.columns and "unvan" in df.columns:
-            df["ticari_unvan"] = df["unvan"]
-        elif "ticari_unvan" in df.columns and "unvan" in df.columns:
+        if "ticari_unvan" not in df.columns:
+            if "cari_adi" in df.columns:
+                df["ticari_unvan"] = df["cari_adi"]
+            elif "unvan" in df.columns:
+                df["ticari_unvan"] = df["unvan"]
+        else:
             df["ticari_unvan"] = df.apply(
-                lambda r: _normalize_text(r.get("ticari_unvan")) or _normalize_text(r.get("unvan")),
+                lambda r: (
+                    _normalize_text(r.get("ticari_unvan"))
+                    or _normalize_text(r.get("cari_adi"))
+                    or _normalize_text(r.get("unvan"))
+                ),
                 axis=1,
             )
+        for col, default in [
+            ("grubu", "GENEL"),
+            ("yetkili_kisi", ""),
+            ("vergi_dairesi", ""),
+            ("vergi_no", ""),
+            ("telefon", ""),
+            ("eposta", ""),
+            ("il", ""),
+            ("ilce", ""),
+            ("mahalle", ""),
+            ("cadde", ""),
+            ("sokak", ""),
+            ("kapi_no", ""),
+            ("bakiye", 0.0),
+        ]:
+            if col not in df.columns:
+                df[col] = default
     return df
 
 
@@ -562,62 +566,66 @@ def add_cari(
     if not valid:
         return False, err
 
-    conn = _get_conn()
-    c = conn.cursor()
     try:
-        unvan_temiz = baslik_harfleri_buyut(ticari_unvan)
-        mevcut_sutunlar = _get_table_columns(c)
-        has_unvan = "unvan" in mevcut_sutunlar
-        has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
+        with _get_conn() as conn:
+            with conn.cursor() as c:
+                unvan_temiz = baslik_harfleri_buyut(ticari_unvan)
+                mevcut_sutunlar = _get_table_columns(c)
+                has_unvan = "unvan" in mevcut_sutunlar
+                has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
+                has_cari_adi = "cari_adi" in mevcut_sutunlar
 
-        kod_adayi = _normalize_text(cari_kodu) or _generate_next_code_from_cursor(c)
-        last_err = None
+                kod_adayi = _normalize_text(cari_kodu) or _generate_next_code_from_cursor(c)
+                last_err = None
 
-        for _ in range(100):
-            try:
-                alan_degerleri = {
-                    "cari_kodu": kod_adayi,
-                    "grubu": _normalize_text(grubu) or "GENEL",
-                    "yetkili_kisi": baslik_harfleri_buyut(yetkili_kisi),
-                    "vergi_dairesi": baslik_harfleri_buyut(vergi_dairesi),
-                    "vergi_no": _sanitize_vergi_no(vergi_no),
-                    "telefon": _format_telefon(telefon),
-                    "eposta": _normalize_text(eposta),
-                    "il": baslik_harfleri_buyut(il),
-                    "ilce": baslik_harfleri_buyut(ilce),
-                    "mahalle": baslik_harfleri_buyut(mahalle),
-                    "cadde": baslik_harfleri_buyut(cadde),
-                    "sokak": baslik_harfleri_buyut(sokak),
-                    "kapi_no": _normalize_text(kapi_no),
-                    "bakiye": 0.0,
-                }
-                if has_ticari_unvan:
-                    alan_degerleri["ticari_unvan"] = unvan_temiz
-                if has_unvan:
-                    alan_degerleri["unvan"] = unvan_temiz
+                for _ in range(100):
+                    try:
+                        alan_degerleri = {
+                            "cari_kodu": kod_adayi,
+                            "grubu": _normalize_text(grubu) or "GENEL",
+                            "yetkili_kisi": baslik_harfleri_buyut(yetkili_kisi),
+                            "vergi_dairesi": baslik_harfleri_buyut(vergi_dairesi),
+                            "vergi_no": _sanitize_vergi_no(vergi_no),
+                            "telefon": _format_telefon(telefon),
+                            "eposta": _normalize_text(eposta),
+                            "il": baslik_harfleri_buyut(il),
+                            "ilce": baslik_harfleri_buyut(ilce),
+                            "mahalle": baslik_harfleri_buyut(mahalle),
+                            "cadde": baslik_harfleri_buyut(cadde),
+                            "sokak": baslik_harfleri_buyut(sokak),
+                            "kapi_no": _normalize_text(kapi_no),
+                            "bakiye": 0.0,
+                        }
+                        if has_cari_adi:
+                            alan_degerleri["cari_adi"] = unvan_temiz
+                        if has_ticari_unvan:
+                            alan_degerleri["ticari_unvan"] = unvan_temiz
+                        if has_unvan:
+                            alan_degerleri["unvan"] = unvan_temiz
 
-                kolon_adlari = [k for k in alan_degerleri.keys() if k in mevcut_sutunlar]
-                placeholders = ", ".join(["?"] * len(kolon_adlari))
-                kolon_sql = ", ".join(kolon_adlari)
-                params = [alan_degerleri[k] for k in kolon_adlari]
+                        kolon_adlari = [k for k in alan_degerleri.keys() if k in mevcut_sutunlar]
+                        placeholders = ", ".join(["%s"] * len(kolon_adlari))
+                        kolon_sql = ", ".join(kolon_adlari)
+                        params = [alan_degerleri[k] for k in kolon_adlari]
 
-                c.execute(
-                    f"INSERT INTO cariler ({kolon_sql}) VALUES ({placeholders})",
-                    params,
-                )
-                conn.commit()
-                return True, f"Cari hesap başarıyla kaydedildi. (Cari Kodu: {kod_adayi})"
-            except sqlite3.IntegrityError as e:
-                last_err = str(e)
-                if "UNIQUE" in last_err.upper() or "cari_kodu" in last_err.lower():
-                    kod_adayi = _generate_next_code_from_cursor(c)
-                else:
-                    return False, f"Kayıt kısıtlaması hatası: {last_err}"
-        return False, f"Otomatik cari kodu üretilemedi! ({last_err or 'Bilinmeyen çakışma'})"
+                        c.execute("SAVEPOINT sp_cari_insert")
+                        c.execute(
+                            f"INSERT INTO public.cariler ({kolon_sql}) VALUES ({placeholders})",
+                            params,
+                        )
+                        c.execute("RELEASE SAVEPOINT sp_cari_insert")
+                        conn.commit()
+                        return True, f"Cari hesap başarıyla kaydedildi. (Cari Kodu: {kod_adayi})"
+                    except pg_errors.UniqueViolation as e:
+                        c.execute("ROLLBACK TO SAVEPOINT sp_cari_insert")
+                        last_err = str(e)
+                        kod_adayi = _generate_next_code_from_cursor(c)
+                    except psycopg.IntegrityError as e:
+                        c.execute("ROLLBACK TO SAVEPOINT sp_cari_insert")
+                        return False, f"Kayıt kısıtlaması hatası: {e}"
+                return False, f"Otomatik cari kodu üretilemedi! ({last_err or 'Bilinmeyen çakışma'})"
     except Exception as e:
         return False, f"Hata oluştu: {e}"
-    finally:
-        conn.close()
 
 
 def update_cari(
@@ -641,58 +649,57 @@ def update_cari(
     if not valid:
         return False, err
 
-    conn = _get_conn()
-    c = conn.cursor()
     try:
-        unvan_temiz = baslik_harfleri_buyut(ticari_unvan)
-        mevcut_sutunlar = _get_table_columns(c)
-        has_unvan = "unvan" in mevcut_sutunlar
-        has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
+        with _get_conn() as conn:
+            with conn.cursor() as c:
+                unvan_temiz = baslik_harfleri_buyut(ticari_unvan)
+                mevcut_sutunlar = _get_table_columns(c)
+                has_unvan = "unvan" in mevcut_sutunlar
+                has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
+                has_cari_adi = "cari_adi" in mevcut_sutunlar
 
-        guncel_alanlar = {
-            "cari_kodu": _normalize_text(cari_kodu),
-            "grubu": _normalize_text(grubu) or "GENEL",
-            "yetkili_kisi": baslik_harfleri_buyut(yetkili_kisi),
-            "vergi_dairesi": baslik_harfleri_buyut(vergi_dairesi),
-            "vergi_no": _sanitize_vergi_no(vergi_no),
-            "telefon": _format_telefon(telefon),
-            "eposta": _normalize_text(eposta),
-            "il": baslik_harfleri_buyut(il),
-            "ilce": baslik_harfleri_buyut(ilce),
-            "mahalle": baslik_harfleri_buyut(mahalle),
-            "cadde": baslik_harfleri_buyut(cadde),
-            "sokak": baslik_harfleri_buyut(sokak),
-            "kapi_no": _normalize_text(kapi_no),
-        }
-        if has_ticari_unvan:
-            guncel_alanlar["ticari_unvan"] = unvan_temiz
-        if has_unvan:
-            guncel_alanlar["unvan"] = unvan_temiz
+                guncel_alanlar = {
+                    "cari_kodu": _normalize_text(cari_kodu),
+                    "grubu": _normalize_text(grubu) or "GENEL",
+                    "yetkili_kisi": baslik_harfleri_buyut(yetkili_kisi),
+                    "vergi_dairesi": baslik_harfleri_buyut(vergi_dairesi),
+                    "vergi_no": _sanitize_vergi_no(vergi_no),
+                    "telefon": _format_telefon(telefon),
+                    "eposta": _normalize_text(eposta),
+                    "il": baslik_harfleri_buyut(il),
+                    "ilce": baslik_harfleri_buyut(ilce),
+                    "mahalle": baslik_harfleri_buyut(mahalle),
+                    "cadde": baslik_harfleri_buyut(cadde),
+                    "sokak": baslik_harfleri_buyut(sokak),
+                    "kapi_no": _normalize_text(kapi_no),
+                }
+                if has_cari_adi:
+                    guncel_alanlar["cari_adi"] = unvan_temiz
+                if has_ticari_unvan:
+                    guncel_alanlar["ticari_unvan"] = unvan_temiz
+                if has_unvan:
+                    guncel_alanlar["unvan"] = unvan_temiz
 
-        kolon_adlari = [k for k in guncel_alanlar.keys() if k in mevcut_sutunlar]
-        set_sql = ", ".join([f"{k}=?" for k in kolon_adlari])
-        params = [guncel_alanlar[k] for k in kolon_adlari] + [cari_id]
+                kolon_adlari = [k for k in guncel_alanlar.keys() if k in mevcut_sutunlar]
+                set_sql = ", ".join([f"{k}=%s" for k in kolon_adlari])
+                params = [guncel_alanlar[k] for k in kolon_adlari] + [cari_id]
 
-        c.execute(f"UPDATE cariler SET {set_sql} WHERE id=?", params)
-        conn.commit()
+                c.execute(f"UPDATE public.cariler SET {set_sql} WHERE id=%s", params)
+            conn.commit()
         return True, "Cari hesap güncellendi."
-    except sqlite3.IntegrityError as e:
-        err_msg = str(e)
-        if "UNIQUE" in err_msg.upper() or "cari_kodu" in err_msg.lower():
-            return False, "Bu cari kodu başka bir kayıtta kullanılıyor!"
-        return False, f"Güncelleme kısıtlaması hatası: {err_msg}"
+    except pg_errors.UniqueViolation:
+        return False, "Bu cari kodu başka bir kayıtta kullanılıyor!"
+    except psycopg.IntegrityError as e:
+        return False, f"Güncelleme kısıtlaması hatası: {e}"
     except Exception as e:
         return False, f"Güncelleme hatası: {e}"
-    finally:
-        conn.close()
 
 
 def delete_cari(cari_id):
-    conn = _get_conn()
-    c = conn.cursor()
-    c.execute("DELETE FROM cariler WHERE id=?", (cari_id,))
-    conn.commit()
-    conn.close()
+    with _get_conn() as conn:
+        with conn.cursor() as c:
+            c.execute("DELETE FROM public.cariler WHERE id=%s", (cari_id,))
+        conn.commit()
 
 
 def format_tl(val):
@@ -731,9 +738,18 @@ def _format_acik_adres(row):
 
 def _cari_detay_icerigi_ciz(row_dict: dict):
     grp = _normalize_text(row_dict.get("grubu")).upper() or "GENEL"
-    unvan = baslik_harfleri_buyut(_normalize_text(row_dict.get("ticari_unvan")) or _normalize_text(row_dict.get("unvan")) or "İsimsiz Cari")
+    unvan = baslik_harfleri_buyut(
+        _normalize_text(row_dict.get("ticari_unvan"))
+        or _normalize_text(row_dict.get("cari_adi"))
+        or _normalize_text(row_dict.get("unvan"))
+        or "İsimsiz Cari"
+    )
     bakiye = float(row_dict.get("bakiye") or 0.0)
-    bakiye_etiket = f"{format_tl(bakiye)} Alacak" if bakiye > 0 else (f"{format_tl(bakiye)} Borç" if bakiye < 0 else "₺ 0,00")
+    bakiye_etiket = (
+        f"{format_tl(bakiye)} Alacak"
+        if bakiye > 0
+        else (f"{format_tl(bakiye)} Borç" if bakiye < 0 else "₺ 0,00")
+    )
 
     st.markdown(
         f"""
@@ -911,7 +927,11 @@ def cari_hesaplar_bileseni():
             u1_a, u1_b = st.columns([1.2, 1], gap="small")
             with u1_a:
                 edit_unvan_val = (
-                    baslik_harfleri_buyut(_normalize_text(edit_row.get("ticari_unvan")) or _normalize_text(edit_row.get("unvan")))
+                    baslik_harfleri_buyut(
+                        _normalize_text(edit_row.get("ticari_unvan"))
+                        or _normalize_text(edit_row.get("cari_adi"))
+                        or _normalize_text(edit_row.get("unvan"))
+                    )
                     if edit_row is not None
                     else ""
                 )
@@ -1079,7 +1099,12 @@ def cari_hesaplar_bileseni():
                         r_id = int(r["id"])
                         grp = _normalize_text(r["grubu"]).upper() or "GENEL"
                         badge_cls = "badge-musteri" if grp == "MÜŞTERİ" else ("badge-tedarikci" if grp == "TEDARİKÇİ" else "badge-genel")
-                        unvan_goster = baslik_harfleri_buyut(_normalize_text(r.get("ticari_unvan")) or _normalize_text(r.get("unvan")) or "İsimsiz Cari")
+                        unvan_goster = baslik_harfleri_buyut(
+                            _normalize_text(r.get("ticari_unvan"))
+                            or _normalize_text(r.get("cari_adi"))
+                            or _normalize_text(r.get("unvan"))
+                            or "İsimsiz Cari"
+                        )
                         konum = baslik_harfleri_buyut(_normalize_text(r["il"]) or _normalize_text(r["ilce"])) or "Belirtilmedi"
                         bakiye = float(r["bakiye"] or 0.0)
                         bal_html = (
@@ -1128,7 +1153,12 @@ Yetkili: <strong>{html.escape(baslik_harfleri_buyut(_normalize_text(r.get('yetki
                 for _, r in filtered_df.iterrows():
                     grp = _normalize_text(r["grubu"]).upper() or "GENEL"
                     kod_goster = _normalize_text(r.get("cari_kodu")) or "-"
-                    unvan_goster = baslik_harfleri_buyut(_normalize_text(r.get("ticari_unvan")) or _normalize_text(r.get("unvan")) or "İsimsiz Cari")
+                    unvan_goster = baslik_harfleri_buyut(
+                        _normalize_text(r.get("ticari_unvan"))
+                        or _normalize_text(r.get("cari_adi"))
+                        or _normalize_text(r.get("unvan"))
+                        or "İsimsiz Cari"
+                    )
                     yetkili_goster = baslik_harfleri_buyut(_normalize_text(r.get("yetkili_kisi"))) or "-"
                     tel_goster = _normalize_text(r.get("telefon")) or "-"
                     eposta_goster = _normalize_text(r.get("eposta")) or "-"
@@ -1183,7 +1213,11 @@ Yetkili: <strong>{html.escape(baslik_harfleri_buyut(_normalize_text(r.get('yetki
 
     cari_onerileri = [
         {
-            "unvan": baslik_harfleri_buyut(_normalize_text(r.get("ticari_unvan")) or _normalize_text(r.get("unvan"))),
+            "unvan": baslik_harfleri_buyut(
+                _normalize_text(r.get("ticari_unvan"))
+                or _normalize_text(r.get("cari_adi"))
+                or _normalize_text(r.get("unvan"))
+            ),
             "kod": _normalize_text(r.get("cari_kodu")),
             "grup": _normalize_text(r.get("grubu")) or "GENEL",
             "yetkili": baslik_harfleri_buyut(_normalize_text(r.get("yetkili_kisi"))),
