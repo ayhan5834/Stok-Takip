@@ -69,12 +69,32 @@ def get_connection():
 def verileri_getir():
     with get_connection() as conn:
         df = pd.read_sql_query("SELECT * FROM public.stok_kartlari ORDER BY id DESC", conn)
+
     for alt_isim in ["stok_turu", "tur", "grup"]:
         if alt_isim in df.columns and "kategori" not in df.columns:
             df["kategori"] = df[alt_isim]
     if "kategori" not in df.columns:
         df["kategori"] = "Genel"
     df["kategori"] = df["kategori"].fillna("Genel").replace("", "Genel")
+
+    for alt_kritik in ["kritik_seviye", "kritik_miktar", "min_stok"]:
+        if "kritik_stok" not in df.columns and alt_kritik in df.columns:
+            df["kritik_stok"] = df[alt_kritik]
+    if "kritik_stok" not in df.columns:
+        df["kritik_stok"] = 0.0
+    df["kritik_stok"] = pd.to_numeric(df["kritik_stok"], errors="coerce").fillna(0.0)
+
+    for col, varsayilan in [
+        ("birim", "Adet"),
+        ("alis_fiyati", 0.0),
+        ("satis_fiyati", 0.0),
+        ("miktar", 0.0),
+    ]:
+        if col not in df.columns:
+            df[col] = varsayilan
+        elif col != "birim":
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(varsayilan)
+    df["birim"] = df["birim"].fillna("Adet").replace("", "Adet")
     return df
 
 
