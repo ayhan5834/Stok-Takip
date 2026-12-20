@@ -1,11 +1,44 @@
+import os
 import re
+import json
 import sqlite3
 from datetime import date, datetime, timedelta
 import streamlit as st
 import streamlit.components.v1 as components
 
-DB_PATH = "stok_takip.db"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "stok_takip.db")
 BIRIM_SECENEKLERI = ["Adet", "m²", "m³", "mtül", "Kg", "Litre", "Paket", "Kutu", "Metre"]
+
+
+def tr_lower(metin: str) -> str:
+    return (
+        str(metin or "")
+        .replace("İ", "i")
+        .replace("I", "ı")
+        .lower()
+    )
+
+
+def tr_capitalize_word(kelime: str) -> str:
+    if not kelime:
+        return ""
+    kucuk = tr_lower(kelime)
+    ilk = kucuk[0]
+    if ilk == "i":
+        ilk_buyuk = "İ"
+    elif ilk == "ı":
+        ilk_buyuk = "I"
+    else:
+        ilk_buyuk = ilk.upper()
+    return ilk_buyuk + kucuk[1:]
+
+
+def baslik_harfleri_buyut(metin: str) -> str:
+    temiz = " ".join(str(metin or "").strip().split())
+    if not temiz:
+        return ""
+    return " ".join(tr_capitalize_word(parca) for parca in temiz.split(" "))
 
 
 def get_connection():
@@ -20,6 +53,25 @@ def ensure_columns(cur, table_name, expected_cols):
     for col_name, col_def in expected_cols.items():
         if col_name not in existing:
             cur.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
+
+
+def _cari_alanlarini_uyumla(conn):
+    """Mevcut cari verilerine dokunmadan eksik alanlari ekler ve bos karsiliklarini doldurur."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cariler'").fetchone():
+        return
+    alanlar = {r[1] for r in conn.execute('PRAGMA table_info("cariler")')}
+    for ad, tip in (("unvan", "TEXT"), ("ticari_unvan", "TEXT"),
+                    ("grup", "TEXT"), ("grubu", "TEXT"), ("bakiye", "REAL DEFAULT 0.0")):
+        if ad not in alanlar:
+            conn.execute(f'ALTER TABLE "cariler" ADD COLUMN "{ad}" {tip}')
+    # Iki ayni anlami tasiyan sutundan bos olana digerini kopyala.
+    conn.execute("""UPDATE cariler SET
+        unvan = CASE WHEN TRIM(COALESCE(unvan,'')) = '' THEN ticari_unvan ELSE unvan END,
+        ticari_unvan = CASE WHEN TRIM(COALESCE(ticari_unvan,'')) = '' THEN unvan ELSE ticari_unvan END,
+        grup = CASE WHEN TRIM(COALESCE(grup,'')) = '' THEN grubu ELSE grup END,
+        grubu = CASE WHEN TRIM(COALESCE(grubu,'')) = '' THEN grup ELSE grubu END
+        WHERE TRIM(COALESCE(unvan,'')) = '' OR TRIM(COALESCE(ticari_unvan,'')) = ''
+           OR TRIM(COALESCE(grup,'')) = '' OR TRIM(COALESCE(grubu,'')) = ''""")
 
 
 def init_db():
@@ -150,6 +202,7 @@ def init_db():
         },
     )
 
+    _cari_alanlarini_uyumla(conn)
     conn.commit()
     conn.close()
 
@@ -166,13 +219,22 @@ def format_tr(val):
 def metni_sayiya_cevir(deger: str) -> float:
     if not deger or not str(deger).strip():
         return 0.0
-    deger = str(deger).strip()
-    eslesme = re.match(r"^([\d.]+)[.,](\d{1,2})$", deger)
-    if eslesme:
-        tam_kisim = eslesme.group(1).replace(".", "")
-        kurus_kisim = eslesme.group(2)
-        return float(f"{tam_kisim}.{kurus_kisim}")
-    temiz = re.sub(r"[^\d]", "", deger)
+    ham = str(deger).strip()
+    if "," in ham:
+        parcalar = ham.split(",", 1)
+        tam_kisim = re.sub(r"[^\d]", "", parcalar[0]) or "0"
+        kurus_kisim = re.sub(r"[^\d]", "", parcalar[1])[:2]
+        if kurus_kisim:
+            return float(f"{tam_kisim}.{kurus_kisim}")
+        return float(tam_kisim)
+    if "." in ham:
+        nokta_parcalar = ham.split(".")
+        if len(nokta_parcalar) == 2 and nokta_parcalar[1].isdigit() and len(nokta_parcalar[1]) in (1, 2):
+            tam_kisim = nokta_parcalar[0] or "0"
+            return float(f"{tam_kisim}.{nokta_parcalar[1]}")
+        if all(p.isdigit() for p in nokta_parcalar):
+            return float("".join(nokta_parcalar))
+    temiz = re.sub(r"[^\d]", "", ham)
     return float(temiz) if temiz else 0.0
 
 
@@ -186,71 +248,156 @@ def normalize_birim(birim):
     b = str(birim or "").strip()
     if b in BIRIM_SECENEKLERI:
         return b
-    b_low = b.lower()
+    b_low = tr_lower(b)
     for sec in BIRIM_SECENEKLERI:
-        if sec.lower() == b_low:
+        if tr_lower(sec) == b_low:
             return sec
     return "m²"
+
+
+def _tarih_tr(iso_str):
+    if not iso_str:
+        return "-"
+    try:
+        return datetime.strptime(str(iso_str)[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
+    except ValueError:
+        return str(iso_str)
 
 
 def canli_para_formati_aktif_et():
     components.html(
         r"""
         <script>
-        const doc = window.parent.document;
+        (function() {
+            const doc = window.parent.document;
+            const olcuEtiketleri = ["En (cm)", "Boy (cm)", "Adet"];
 
-        function nativeInputSet(input, value) {
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-            setter.call(input, value);
-            input.dispatchEvent(new Event("input", { bubbles: true }));
-        }
+            function olcuKutusuMu(input) {
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (!lbl) return false;
+                return olcuEtiketleri.some(h => lbl.textContent.includes(h));
+            }
 
-        function formatla(e) {
-            if (e.isTrusted === false) return;
-            const input = e.target;
-            let val = input.value;
-            val = val.replace(/[^0-9.,]/g, '');
+            function kdvKutusuMu(input) {
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (!lbl) return false;
+                return lbl.textContent.includes("KDV");
+            }
 
-            let kurusKismi = '';
-            let tamKisim = val;
+            function nativeInputSet(input, value) {
+                const proto = window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (setter) {
+                    setter.call(input, value);
+                } else {
+                    input.value = value;
+                }
+                if (input._valueTracker) {
+                    input._valueTracker.setValue("");
+                }
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            }
 
-            const kurusMatch = val.match(/([.,])(\d{0,2})$/);
-            if (kurusMatch) {
-                const ayrac = kurusMatch[1];
-                const rakamlar = kurusMatch[2];
-                const oncesi = val.slice(0, val.length - kurusMatch[0].length);
-                if (ayrac === ',' || rakamlar.length < 3) {
-                    tamKisim = oncesi;
-                    kurusKismi = ',' + rakamlar;
+            function degeriFormatla(rawVal, blurTamamla = false, sadeceIkiRakam = false) {
+                if (sadeceIkiRakam) {
+                    return String(rawVal || "").replace(/\D/g, "").slice(0, 2);
+                }
+
+                let val = String(rawVal || "").replace(/[^0-9.,]/g, "");
+                if (!val) return "";
+
+                const virgulIndex = val.lastIndexOf(",");
+                if (virgulIndex !== -1) {
+                    const tamKisim = val.slice(0, virgulIndex);
+                    let kurusRakam = val.slice(virgulIndex + 1).replace(/\D/g, "").slice(0, 2);
+                    let safRakam = tamKisim.replace(/\D/g, "");
+                    if (safRakam.length > 1 && safRakam.startsWith("0")) {
+                        safRakam = safRakam.replace(/^0+/, "") || "0";
+                    }
+                    const formatliTam = safRakam.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                    if (blurTamamla) {
+                        if (!safRakam && !kurusRakam) return "";
+                        const tamNet = formatliTam || "0";
+                        const kurusNet = kurusRakam.padEnd(2, "0");
+                        return tamNet + "," + kurusNet;
+                    }
+                    return (safRakam || kurusRakam) ? (formatliTam + "," + kurusRakam) : "";
+                }
+
+                const noktaParcalar = val.split(".");
+                if (noktaParcalar.length === 2 && /^\d{1,2}$/.test(noktaParcalar[1]) && !val.endsWith(".")) {
+                    const tamRakam = (noktaParcalar[0].replace(/\D/g, "").replace(/^0+/, "") || "0")
+                        .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                    const kurusNet = blurTamamla ? noktaParcalar[1].padEnd(2, "0") : noktaParcalar[1];
+                    return tamRakam + "," + kurusNet;
+                }
+
+                let safRakam = val.replace(/\D/g, "");
+                if (!safRakam) return "";
+                if (safRakam.length > 1 && safRakam.startsWith("0")) {
+                    safRakam = safRakam.replace(/^0+/, "") || "0";
+                }
+                const formatliTam = safRakam.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                return blurTamamla ? (formatliTam + ",00") : formatliTam;
+            }
+
+            function formatlaKutuyu(input, blurTamamla = false, sadeceIkiRakam = false) {
+                if (!input) return;
+                const eskiDeger = input.value;
+                const yeniDeger = degeriFormatla(eskiDeger, blurTamamla, sadeceIkiRakam);
+
+                if (eskiDeger !== yeniDeger) {
+                    const eskiUzunluk = eskiDeger.length;
+                    const imlec = typeof input.selectionStart === "number" ? input.selectionStart : yeniDeger.length;
+                    nativeInputSet(input, yeniDeger);
+                    try {
+                        if (typeof input.setSelectionRange === "function") {
+                            const yeniPos = Math.max(0, Math.min(imlec + (yeniDeger.length - eskiUzunluk), yeniDeger.length));
+                            input.setSelectionRange(yeniPos, yeniPos);
+                        }
+                    } catch (_) {}
                 }
             }
 
-            let safRakam = tamKisim.replace(/\D/g, '');
-            if (safRakam.length > 1 && safRakam.startsWith('0')) {
-                safRakam = safRakam.replace(/^0+/, '') || '0';
+            function formatlaOlay(e) {
+                if (!e || e.isTrusted === false) return;
+                const inp = e.target;
+                const kdvMi = kdvKutusuMu(inp);
+                const olcu = olcuKutusuMu(inp);
+                const blurTamamla = !kdvMi && olcu && (e.type === "change" || e.type === "blur");
+                formatlaKutuyu(inp, blurTamamla, kdvMi);
             }
-            const formatliTam = safRakam.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-            const yeniDeger = (safRakam || kurusKismi) ? (formatliTam + kurusKismi) : '';
 
-            if (input.value !== yeniDeger) {
-                nativeInputSet(input, yeniDeger);
+            function bagla() {
+                const kutular = doc.querySelectorAll('div[data-testid="stTextInput"] input[placeholder="0,00"]');
+                kutular.forEach(input => {
+                    const kdvMi = kdvKutusuMu(input);
+                    input.setAttribute("inputmode", kdvMi ? "numeric" : "decimal");
+                    input.style.textOverflow = "clip";
+                    if (kdvMi) {
+                        input.setAttribute("maxlength", "2");
+                    } else {
+                        input.removeAttribute("maxlength");
+                    }
+                    if (!input.dataset.formatBagli) {
+                        input.dataset.formatBagli = "true";
+                        input.addEventListener("input", formatlaOlay);
+                        input.addEventListener("change", formatlaOlay);
+                        input.addEventListener("blur", formatlaOlay);
+                    }
+                    if (input.value && doc.activeElement !== input) {
+                        formatlaKutuyu(input, !kdvMi && olcuKutusuMu(input), kdvMi);
+                    }
+                });
             }
-        }
 
-        function bagla() {
-            const kutular = doc.querySelectorAll('input[placeholder="0,00"]');
-            kutular.forEach(input => {
-                if (!input.dataset.formatBagli) {
-                    input.dataset.formatBagli = "true";
-                    input.setAttribute("inputmode", "decimal");
-                    input.addEventListener("input", formatla);
-                }
-            });
-        }
-
-        bagla();
-        const observer = new MutationObserver(bagla);
-        observer.observe(doc.body, { childList: true, subtree: true });
+            bagla();
+            const observer = new MutationObserver(bagla);
+            observer.observe(doc.body, { childList: true, subtree: true });
+            setInterval(bagla, 800);
+        })();
         </script>
         """,
         height=0,
@@ -260,11 +407,11 @@ def canli_para_formati_aktif_et():
 
 def tiklaninca_buyuyen_kutulari_aktif_et():
     components.html(
-        """
+        r"""
         <script>
         (function() {
             const doc = window.parent.document;
-            const hedefler = ["En (cm)", "Boy (cm)", "Adet", "Miktar", "Satış Fiyatı", "KDV"];
+            const hedefler = ["En (cm)", "Boy (cm)", "Adet", "Miktar", "Satış Fiyatı(₺)", "Satış Fiyatı", "KDV"];
 
             if (!doc.getElementById("genis-kutu-stil")) {
                 const style = doc.createElement("style");
@@ -299,12 +446,60 @@ def tiklaninca_buyuyen_kutulari_aktif_et():
                 doc.head.appendChild(style);
             }
 
-            function temizleOncekiler(haricKutusu) {
+            function tumGenisKutulariKapat(haricWrap = null) {
                 doc.querySelectorAll(".genis-kutu-aktif").forEach(el => {
-                    if (el !== haricKutusu) {
+                    if (el !== haricWrap) {
                         el.classList.remove("genis-kutu-aktif");
+                        const icInp = el.querySelector("input");
+                        if (icInp) {
+                            icInp.dataset.ilkYazimBekliyor = "false";
+                            icInp.dataset.kutuAcilisZamani = "0";
+                        }
                     }
                 });
+            }
+
+            function kutuyuKapatVeOdaktanCik(wrap, inp) {
+                if (wrap) wrap.classList.remove("genis-kutu-aktif");
+                if (inp) {
+                    inp.dataset.ilkYazimBekliyor = "false";
+                    inp.dataset.kutuAcilisZamani = "0";
+                    try {
+                        inp.dispatchEvent(new Event("change", { bubbles: true }));
+                    } catch (_) {}
+                    if (doc.activeElement === inp) {
+                        try { inp.blur(); } catch (_) {}
+                    }
+                }
+            }
+
+            function reactDegerTemizle(inp) {
+                const proto = window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (setter) {
+                    setter.call(inp, "");
+                } else {
+                    inp.value = "";
+                }
+                if (inp._valueTracker) {
+                    inp._valueTracker.setValue("");
+                }
+                inp.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+
+            function imleciBasaAl(inp) {
+                setTimeout(() => {
+                    try {
+                        if (doc.activeElement === inp && typeof inp.setSelectionRange === "function") {
+                            inp.setSelectionRange(0, 0);
+                        }
+                    } catch (_) {}
+                }, 0);
+            }
+
+            function doluDegerVarMi(inp) {
+                const v = String(inp.value || "").trim();
+                return v !== "" && v !== "0" && v !== "0,00";
             }
 
             function baglaGenisKutular() {
@@ -313,28 +508,374 @@ def tiklaninca_buyuyen_kutulari_aktif_et():
                     const inp = wrap.querySelector('input[placeholder="0,00"]');
                     if (!lbl || !inp) return;
                     const eslesiyor = hedefler.some(h => lbl.textContent.includes(h));
-                    if (!eslesiyor || inp.dataset.genisKutuBagli) return;
+                    if (!eslesiyor) return;
+
+                    inp.setAttribute("autocomplete", "off");
+                    inp.setAttribute("enterkeyhint", "done");
+
+                    if (inp.dataset.genisKutuBagli) return;
                     inp.dataset.genisKutuBagli = "true";
 
                     inp.addEventListener("focus", function() {
-                        temizleOncekiler(wrap);
+                        tumGenisKutulariKapat(wrap);
                         wrap.classList.add("genis-kutu-aktif");
+                        inp.dataset.kutuAcilisZamani = String(Date.now());
+                        if (doluDegerVarMi(inp)) {
+                            inp.dataset.ilkYazimBekliyor = "true";
+                            imleciBasaAl(inp);
+                        } else {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                        }
+                    });
+
+                    inp.addEventListener("click", function() {
+                        if (!wrap.classList.contains("genis-kutu-aktif")) {
+                            tumGenisKutulariKapat(wrap);
+                            wrap.classList.add("genis-kutu-aktif");
+                        }
+                        if (inp.dataset.ilkYazimBekliyor === "true" && doluDegerVarMi(inp)) {
+                            imleciBasaAl(inp);
+                        }
+                    });
+
+                    inp.addEventListener("keydown", function(e) {
+                        if (e.key === "Enter" || e.key === "Escape" || e.keyCode === 13) {
+                            kutuyuKapatVeOdaktanCik(wrap, inp);
+                            return;
+                        }
+                        if (inp.dataset.ilkYazimBekliyor === "true" && /^[0-9]$/.test(e.key)) {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                            if (doluDegerVarMi(inp)) {
+                                reactDegerTemizle(inp);
+                            }
+                        } else if (![",", ".", "Shift", "Control", "Alt", "Meta", "ArrowLeft", "ArrowRight", "Tab"].includes(e.key)) {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                        }
+                    });
+
+                    inp.addEventListener("beforeinput", function(e) {
+                        if (inp.dataset.ilkYazimBekliyor === "true" && e.data && /^[0-9]+$/.test(e.data)) {
+                            inp.dataset.ilkYazimBekliyor = "false";
+                            if (doluDegerVarMi(inp)) {
+                                reactDegerTemizle(inp);
+                            }
+                        }
                     });
 
                     inp.addEventListener("blur", function() {
+                        const acilisZamani = Number(inp.dataset.kutuAcilisZamani || "0");
+                        if (Date.now() - acilisZamani < 350) {
+                            return;
+                        }
                         setTimeout(() => {
-                            if (doc.activeElement !== inp) {
+                            if (doc.activeElement !== inp && !wrap.contains(doc.activeElement)) {
                                 wrap.classList.remove("genis-kutu-aktif");
+                                inp.dataset.ilkYazimBekliyor = "false";
                             }
-                        }, 120);
+                        }, 180);
                     });
                 });
+            }
+
+            if (!doc.body.dataset.genisKutuGlobalBagli) {
+                doc.body.dataset.genisKutuGlobalBagli = "true";
+
+                doc.addEventListener("pointerdown", function(e) {
+                    const aktifWrap = doc.querySelector(".genis-kutu-aktif");
+                    if (!aktifWrap) return;
+                    if (aktifWrap.contains(e.target)) return;
+                    if (e.target && e.target.closest && e.target.closest("iframe")) return;
+                    tumGenisKutulariKapat(null);
+                }, true);
             }
 
             baglaGenisKutular();
             const obs = new MutationObserver(baglaGenisKutular);
             obs.observe(doc.body, { childList: true, subtree: true });
         })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
+    cari_list_js = json.dumps(
+        cari_onerileri if isinstance(cari_onerileri, list) else [],
+        ensure_ascii=False,
+    )
+    stok_list_js = json.dumps(
+        stok_onerileri if isinstance(stok_onerileri, list) else [],
+        ensure_ascii=False,
+    )
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const doc = window.parent.document;
+            const cariList = {cari_list_js};
+            const stokList = {stok_list_js};
+
+            if (!doc.getElementById("acilir-oneri-stil")) {{
+                const style = doc.createElement("style");
+                style.id = "acilir-oneri-stil";
+                style.textContent = `
+                    .acilir-oneri-menu {{
+                        position: fixed !important;
+                        z-index: 99998 !important;
+                        background: #2c3e50 !important;
+                        border: 1px solid #4a587f !important;
+                        border-radius: 10px !important;
+                        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.35) !important;
+                        max-height: 240px !important;
+                        overflow-y: auto !important;
+                        padding: 4px 0 !important;
+                    }}
+                    .acilir-oneri-oge {{
+                        padding: 8px 12px !important;
+                        cursor: pointer !important;
+                        color: #f8fafc !important;
+                        border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+                        font-size: 12.5px !important;
+                        line-height: 1.35 !important;
+                    }}
+                    .acilir-oneri-oge:last-child {{
+                        border-bottom: none !important;
+                    }}
+                    .acilir-oneri-oge:hover {{
+                        background: #164e63 !important;
+                    }}
+                    .acilir-oneri-baslik {{
+                        font-weight: 700 !important;
+                        color: #ffffff !important;
+                        display: block !important;
+                    }}
+                    .acilir-oneri-alt {{
+                        font-size: 11px !important;
+                        color: #cbd5e1 !important;
+                        display: block !important;
+                        margin-top: 2px !important;
+                    }}
+                `;
+                doc.head.appendChild(style);
+            }}
+
+            function trKucuk(str) {{
+                return String(str || "").replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
+            }}
+
+            function menuKapat() {{
+                const eski = doc.getElementById("aktif-acilir-oneri-menu");
+                if (eski) eski.remove();
+            }}
+
+            function trBaslik(str) {{
+                return String(str || "")
+                    .split(/(\\s+)/)
+                    .map(parca => {{
+                        if (/^\\s+$/.test(parca) || !parca) return parca;
+                        const low = parca
+                            .replace(/İ/g, "i")
+                            .replace(/I/g, "ı")
+                            .toLocaleLowerCase("tr-TR");
+                        const ilk = low.charAt(0);
+                        const ilkBuyuk = ilk === "i" ? "İ" : (ilk === "ı" ? "I" : ilk.toLocaleUpperCase("tr-TR"));
+                        return ilkBuyuk + low.slice(1);
+                    }})
+                    .join("");
+            }}
+
+            function nativeDegerAta(input, deger) {{
+                const proto = window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (setter) {{
+                    setter.call(input, deger);
+                }} else {{
+                    input.value = deger;
+                }}
+                if (input._valueTracker) {{
+                    input._valueTracker.setValue("");
+                }}
+                input.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                input.dispatchEvent(new Event("change", {{ bubbles: true }}));
+            }}
+
+            function birimSeciminiGuncelle(birimAdi) {{
+                if (!birimAdi) return;
+                doc.querySelectorAll('div[data-baseweb="select"]').forEach(sel => {{
+                    const wrap = sel.closest('div[data-testid="stSelectbox"]');
+                    const lbl = wrap ? wrap.querySelector("label") : null;
+                    if (!lbl || !lbl.textContent.includes("Birim")) return;
+                    const gosterge = sel.querySelector("span");
+                    if (gosterge && gosterge.textContent.trim() !== birimAdi) {{
+                        sel.dispatchEvent(new MouseEvent("mousedown", {{ bubbles: true }}));
+                        setTimeout(() => {{
+                            doc.querySelectorAll('li[role="option"]').forEach(opt => {{
+                                if (opt.textContent.trim() === birimAdi) {{
+                                    opt.click();
+                                }}
+                            }});
+                        }}, 60);
+                    }}
+                }});
+            }}
+
+            function eslesenleriBul(tur, sorgu) {{
+                const q = trKucuk(sorgu).trim();
+                const kaynak = tur === "cari" ? cariList : stokList;
+                if (!q) return [];
+                if (tur === "arama") {{
+                    const cariEsles = cariList
+                        .filter(item =>
+                            trKucuk(item.unvan).includes(q) ||
+                            trKucuk(item.kod).includes(q) ||
+                            trKucuk(item.alt).includes(q)
+                        )
+                        .map(item => ({{
+                            secimMetni: item.unvan,
+                            baslik: item.unvan,
+                            alt: item.alt || item.kod || "Cari Kart",
+                            birim: null
+                        }}));
+                    const stokEsles = stokList
+                        .filter(item =>
+                            trKucuk(item.ad).includes(q) ||
+                            trKucuk(item.kod).includes(q) ||
+                            trKucuk(item.birim).includes(q)
+                        )
+                        .map(item => ({{
+                            secimMetni: item.ad,
+                            baslik: item.ad,
+                            alt: item.kod ? (item.kod + " • " + item.birim) : item.birim,
+                            birim: null
+                        }}));
+                    return cariEsles.concat(stokEsles).slice(0, 8);
+                }}
+                if (tur === "cari") {{
+                    return kaynak.filter(item =>
+                        trKucuk(item.unvan).includes(q) ||
+                        trKucuk(item.kod).includes(q) ||
+                        trKucuk(item.alt).includes(q)
+                    ).slice(0, 8);
+                }}
+                return kaynak.filter(item =>
+                    trKucuk(item.ad).includes(q) ||
+                    trKucuk(item.kod).includes(q) ||
+                    trKucuk(item.birim).includes(q)
+                ).slice(0, 8);
+            }}
+
+            function menuyuGoster(input, tur) {{
+                menuKapat();
+                const kayitlar = eslesenleriBul(tur, input.value);
+                if (!kayitlar.length) return;
+
+                const rect = input.getBoundingClientRect();
+                if (!rect.width) return;
+
+                const menu = doc.createElement("div");
+                menu.id = "aktif-acilir-oneri-menu";
+                menu.className = "acilir-oneri-menu";
+                menu.style.left = Math.max(8, rect.left) + "px";
+                menu.style.top = (rect.bottom + 4) + "px";
+                menu.style.width = Math.max(rect.width, 240) + "px";
+
+                kayitlar.forEach(item => {{
+                    const satir = doc.createElement("div");
+                    satir.className = "acilir-oneri-oge";
+
+                    const baslik = doc.createElement("span");
+                    baslik.className = "acilir-oneri-baslik";
+                    baslik.textContent = tur === "arama" ? item.baslik : (tur === "cari" ? item.unvan : item.ad);
+
+                    const alt = doc.createElement("span");
+                    alt.className = "acilir-oneri-alt";
+                    alt.textContent = tur === "arama"
+                        ? item.alt
+                        : (tur === "cari"
+                            ? (item.alt || item.kod || "Cari Kart")
+                            : (item.kod ? (item.kod + " • " + item.birim) : item.birim));
+
+                    satir.appendChild(baslik);
+                    satir.appendChild(alt);
+
+                    satir.addEventListener("pointerdown", function(e) {{
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (tur === "arama") {{
+                            nativeDegerAta(input, item.secimMetni);
+                        }} else if (tur === "cari") {{
+                            nativeDegerAta(input, item.unvan);
+                        }} else {{
+                            nativeDegerAta(input, item.ad);
+                            birimSeciminiGuncelle(item.birim);
+                        }}
+                        menuKapat();
+                    }});
+
+                    menu.appendChild(satir);
+                }});
+
+                doc.body.appendChild(menu);
+            }}
+
+            function kutuTurunuBul(input) {{
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (lbl) {{
+                    if (lbl.textContent.includes("Müşteri / Cari")) return "cari";
+                    if (lbl.textContent.includes("Ürün Adı")) return "stok";
+                }}
+                const keyWrap = input.closest('[class*="st-key-cikis_arama_"]');
+                const ph = input.getAttribute("placeholder") || "";
+                if (keyWrap || ph.includes("Ara")) return "arama";
+                return null;
+            }}
+
+            function bagla() {{
+                doc.querySelectorAll('div[data-testid="stTextInput"] input').forEach(inp => {{
+                    const tur = kutuTurunuBul(inp);
+                    if (!tur || inp.dataset.acilirOneriBagli === "true") return;
+                    inp.dataset.acilirOneriBagli = "true";
+
+                    inp.addEventListener("input", () => {{
+                        const bas = inp.selectionStart ?? inp.value.length;
+                        const son = inp.selectionEnd ?? inp.value.length;
+                        const yeni = trBaslik(inp.value);
+                        if (yeni !== inp.value) {{
+                            const proto = window.HTMLInputElement.prototype;
+                            const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                            if (setter) setter.call(inp, yeni);
+                            else inp.value = yeni;
+                            if (inp._valueTracker) inp._valueTracker.setValue("");
+                            inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                            try {{ inp.setSelectionRange(bas, son); }} catch (_) {{}}
+                        }}
+                        menuyuGoster(inp, tur);
+                    }});
+                    inp.addEventListener("focus", () => {{ menuyuGoster(inp, tur); }});
+                    inp.addEventListener("click", () => {{ menuyuGoster(inp, tur); }});
+                }});
+            }}
+
+            if (!doc.body.dataset.acilirOneriGlobalBagli) {{
+                doc.body.dataset.acilirOneriGlobalBagli = "true";
+                doc.addEventListener("pointerdown", function(e) {{
+                    const menu = doc.getElementById("aktif-acilir-oneri-menu");
+                    if (!menu) return;
+                    if (menu.contains(e.target)) return;
+                    if (e.target && e.target.tagName === "INPUT") return;
+                    menuKapat();
+                }}, true);
+                window.parent.addEventListener("scroll", menuKapat, true);
+            }}
+
+            bagla();
+            const obs = new MutationObserver(bagla);
+            obs.observe(doc.body, {{ childList: true, subtree: true }});
+        }})();
         </script>
         """,
         height=0,
@@ -486,6 +1027,66 @@ def _cikis_etkilerini_geri_al(cur, belge_id):
         )
 
 
+def _cari_kaydi_al_veya_olustur(cur, cari_unvan_temiz):
+    if not cari_unvan_temiz or tr_lower(cari_unvan_temiz) == "perakende müşteri":
+        return None, "Perakende Müşteri"
+
+    cur.execute("SELECT id, unvan FROM cariler")
+    for row in cur.fetchall():
+        if tr_lower(row["unvan"]) == tr_lower(cari_unvan_temiz):
+            return int(row["id"]), baslik_harfleri_buyut(row["unvan"])
+
+    cur.execute(
+        """
+        INSERT INTO cariler (unvan, ticari_unvan, grup, grubu, bakiye)
+        VALUES (?, ?, 'Müşteri', 'Müşteri', 0.0)
+        """,
+        (cari_unvan_temiz, cari_unvan_temiz),
+    )
+    return int(cur.lastrowid), cari_unvan_temiz
+
+
+def _stok_kaydi_al_veya_olustur(cur, kalem):
+    stok_adi_temiz = baslik_harfleri_buyut(kalem.get("stok_adi"))
+    birim_temiz = normalize_birim(kalem.get("birim"))
+    fiyat_val = float(kalem.get("birim_fiyat") or 0.0)
+
+    if kalem.get("stok_id"):
+        cur.execute("SELECT id, stok_adi FROM stok_kartlari WHERE id = ?", (int(kalem["stok_id"]),))
+        row = cur.fetchone()
+        if row:
+            return int(row["id"]), stok_adi_temiz
+
+    if stok_adi_temiz:
+        cur.execute("SELECT id, stok_adi FROM stok_kartlari")
+        for row in cur.fetchall():
+            if tr_lower(row["stok_adi"]) == tr_lower(stok_adi_temiz):
+                return int(row["id"]), baslik_harfleri_buyut(row["stok_adi"])
+
+        stok_kodu = str(kalem.get("stok_kodu") or "").strip()
+        if not stok_kodu:
+            cur.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM stok_kartlari")
+            sira = int(cur.fetchone()[0] or 1)
+            while True:
+                aday_kod = f"STK-{sira:04d}"
+                cur.execute("SELECT 1 FROM stok_kartlari WHERE stok_kodu = ? LIMIT 1", (aday_kod,))
+                if not cur.fetchone():
+                    stok_kodu = aday_kod
+                    break
+                sira += 1
+
+        cur.execute(
+            """
+            INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, stok_turu, miktar, alis_fiyati, satis_fiyati)
+            VALUES (?, ?, ?, 'Plaka', 0.0, 0.0, ?)
+            """,
+            (stok_kodu, stok_adi_temiz, birim_temiz, fiyat_val),
+        )
+        return int(cur.lastrowid), stok_adi_temiz
+
+    return None, stok_adi_temiz
+
+
 def cikis_belgesini_veritabanina_kaydet(
     belge_no,
     faturasiz,
@@ -497,15 +1098,37 @@ def cikis_belgesini_veritabanina_kaydet(
     kdv_orani,
     duzenlenen_id=None,
 ):
+    cari_unvan_temiz = baslik_harfleri_buyut(cari_unvan) or "Perakende Müşteri"
+    hazir_kalemler = [
+        {
+            **k,
+            "stok_adi": baslik_harfleri_buyut(k.get("stok_adi")),
+        }
+        for k in kalemler
+    ]
     efektif_kdv = 0.0 if faturasiz else float(kdv_orani or 0.0)
-    ara_toplam = sum(float(k["tutar"]) for k in kalemler)
+    ara_toplam = sum(float(k["tutar"]) for k in hazir_kalemler)
     kdv_tutari = round(ara_toplam * (efektif_kdv / 100.0), 2)
     genel_toplam = round(ara_toplam + kdv_tutari, 2)
     belge_turu = "Faturasız Satış Fişi" if faturasiz else "Satış Faturası"
+    vade_str = vade_tarihi.strftime("%Y-%m-%d") if vade_tarihi else islem_tarihi.strftime("%Y-%m-%d")
 
     conn = get_connection()
     cur = conn.cursor()
     try:
+        hedef_cari_id, hedef_cari_unvan = _cari_kaydi_al_veya_olustur(cur, cari_unvan_temiz)
+        if hedef_cari_id is None and cari_id:
+            cur.execute("SELECT id, unvan FROM cariler WHERE id = ?", (int(cari_id),))
+            c_row = cur.fetchone()
+            if c_row:
+                hedef_cari_id = int(c_row["id"])
+                hedef_cari_unvan = baslik_harfleri_buyut(c_row["unvan"])
+
+        cozumlenen_kalemler = []
+        for k in hazir_kalemler:
+            s_id, s_ad = _stok_kaydi_al_veya_olustur(cur, k)
+            cozumlenen_kalemler.append({**k, "stok_id": s_id, "stok_adi": s_ad})
+
         if duzenlenen_id is not None:
             _cikis_etkilerini_geri_al(cur, duzenlenen_id)
             cur.execute("DELETE FROM stok_cikis_kalemleri WHERE belge_id = ?", (duzenlenen_id,))
@@ -521,9 +1144,9 @@ def cikis_belgesini_veritabanina_kaydet(
                     belge_no,
                     belge_turu,
                     islem_tarihi.strftime("%Y-%m-%d"),
-                    vade_tarihi.strftime("%Y-%m-%d"),
-                    cari_id,
-                    cari_unvan,
+                    vade_str,
+                    hedef_cari_id,
+                    hedef_cari_unvan,
                     round(ara_toplam, 2),
                     efektif_kdv,
                     kdv_tutari,
@@ -547,9 +1170,9 @@ def cikis_belgesini_veritabanina_kaydet(
                     belge_no,
                     belge_turu,
                     islem_tarihi.strftime("%Y-%m-%d"),
-                    vade_tarihi.strftime("%Y-%m-%d"),
-                    cari_id,
-                    cari_unvan,
+                    vade_str,
+                    hedef_cari_id,
+                    hedef_cari_unvan,
                     round(ara_toplam, 2),
                     efektif_kdv,
                     kdv_tutari,
@@ -560,7 +1183,7 @@ def cikis_belgesini_veritabanina_kaydet(
             belge_id = cur.lastrowid
             mesaj_ek = "kaydedildi"
 
-        for k in kalemler:
+        for k in cozumlenen_kalemler:
             cur.execute(
                 """
                 INSERT INTO stok_cikis_kalemleri (
@@ -583,23 +1206,28 @@ def cikis_belgesini_veritabanina_kaydet(
                 cur.execute(
                     """
                     UPDATE stok_kartlari
-                    SET miktar = COALESCE(miktar, 0.0) - ?
+                    SET stok_adi = ?,
+                        miktar = COALESCE(miktar, 0.0) - ?,
+                        satis_fiyati = ?
                     WHERE id = ?
                     """,
-                    (float(k["miktar"]), k["stok_id"]),
+                    (k["stok_adi"], float(k["miktar"]), float(k["birim_fiyat"]), k["stok_id"]),
                 )
 
-        if cari_id:
+        if hedef_cari_id:
             cur.execute(
                 "UPDATE cariler SET bakiye = COALESCE(bakiye, 0.0) + ? WHERE id = ?",
-                (genel_toplam, cari_id),
+                (genel_toplam, hedef_cari_id),
             )
 
         conn.commit()
         return True, f"{belge_no} başarıyla {mesaj_ek} ve stok/cari bakiyeleri güncellendi."
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError as exc:
         conn.rollback()
-        return False, f"{belge_no} belge numarası zaten kayıtlı. Lütfen yeni numara girin."
+        hata = str(exc)
+        if "stok_cikis_belgeleri.belge_no" in hata:
+            return False, f"{belge_no} belge numarası zaten kayıtlı. Lütfen yeni numara girin."
+        return False, f"Veritabanı kısıt hatası ({belge_no}): {hata}"
     except Exception as exc:
         conn.rollback()
         return False, f"Kayıt sırasında hata oluştu: {exc}"
@@ -624,6 +1252,87 @@ def cikis_belgesini_veritabanindan_sil(belge_id):
         return False, f"Silme sırasında hata oluştu: {exc}"
     finally:
         conn.close()
+
+
+def _belge_detay_icerigi_ciz(belge):
+    cari_ad = baslik_harfleri_buyut(belge.get("cari_unvan") or "Perakende Müşteri")
+    belge_tur = belge.get("belge_turu") or "Satış Faturası"
+    kdv_orani_b = float(belge.get("kdv_orani") or 0.0)
+    ara_top_b = float(belge.get("ara_toplam") or 0.0)
+    kdv_tut_b = float(belge.get("kdv_tutari") or 0.0)
+    genel_top_b = float(belge.get("genel_toplam") or 0.0)
+
+    kalem_satirlari_html = "".join(
+        f"""<tr>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{baslik_harfleri_buyut(k['stok_adi'])}</td>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
+</tr>"""
+        for k in (belge.get("kalemler") or [])
+    ) or """<tr>
+<td colspan="3" style="padding:10px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
+</tr>"""
+
+    st.markdown(
+        f"""<div style="display:flex; justify-content:space-between; border-bottom:1px dashed #cbd5e1; padding-bottom:8px; margin-bottom:10px; gap:8px; flex-wrap:wrap; font-size:13px;">
+<div>
+<div style="font-weight:700; color:#0f172a; font-size:14px;">{belge_tur.upper()}</div>
+<div>Belge No: <strong>{belge['belge_no']}</strong></div>
+<div>Cari: <strong>{cari_ad}</strong></div>
+</div>
+
+<div style="text-align:right;">
+<div>İşlem: <strong>{_tarih_tr(belge.get('islem_tarihi'))}</strong></div>
+<div>Vade: <strong>{_tarih_tr(belge.get('vade_tarihi'))}</strong></div>
+<div style="color:#0f766e; font-weight:700;">{belge.get('durum') or 'STOK DÜŞÜLDÜ'}</div>
+</div>
+</div>
+<div style="overflow-x:auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;">
+<table style="width:100%; border-collapse:collapse; font-size:13px;">
+<thead>
+<tr style="background:#164e63; color:#ffffff;">
+<th style="padding:8px 10px; text-align:left;">Ürün / Kalem</th>
+<th style="padding:8px 10px; text-align:right;">Miktar × Fiyat</th>
+<th style="padding:8px 10px; text-align:right;">Tutar</th>
+</tr>
+</thead>
+<tbody>
+{kalem_satirlari_html}
+</tbody>
+</table>
+</div>
+<div style="margin-top:10px; display:flex; justify-content:flex-end;">
+<table style="width:260px; max-width:100%; border-collapse:collapse; font-size:13px;">
+<tr>
+<td style="padding:4px 6px; text-align:left; color:#334155;">Ara Toplam</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
+</tr>
+<tr>
+<td style="padding:4px 6px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
+</tr>
+<tr style="background:#e2e8f0;">
+<td style="padding:6px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
+<td style="padding:6px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
+</tr>
+</table>
+</div>""",
+        unsafe_allow_html=True,
+    )
+
+
+if hasattr(st, "dialog"):
+    @st.dialog("Belge Kalemleri & Detayı")
+    def _cikis_belge_tam_ekran_dialog(belge):
+        _belge_detay_icerigi_ciz(belge)
+
+
+def cikis_belge_kalem_tam_ekran_ac(belge):
+    if hasattr(st, "dialog"):
+        _cikis_belge_tam_ekran_dialog(belge)
+    else:
+        st.session_state["cikis_tam_ekran_belge"] = belge
+        st.rerun()
 
 
 def apply_styles():
@@ -741,17 +1450,18 @@ def apply_styles():
         .ozet-tablo-wrap {
             width: 100%;
             overflow-x: auto;
-            border-radius: 12px;
+            border-radius: 10px;
             border: 1px solid #e2e8f0;
             background: #ffffff;
             margin-top: 8px;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+            box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
             -webkit-overflow-scrolling: touch;
         }
         .ozet-tablo {
             width: 100%;
             border-collapse: collapse;
             font-size: 13px;
+            background: #ffffff;
         }
         .ozet-tablo thead tr {
             background-color: #164e63;
@@ -760,19 +1470,36 @@ def apply_styles():
         }
         .ozet-tablo th,
         .ozet-tablo td {
-            padding: 10px 12px;
+            padding: 8px 10px;
             border-bottom: 1px solid #f1f5f9;
             white-space: nowrap;
-            color: #1e293b;
+            color: #0f172a;
         }
         .ozet-tablo th {
             color: #ffffff;
+            font-weight: 700;
+        }
+        .ozet-tablo tbody tr {
+            background-color: #ffffff;
         }
         .ozet-tablo tbody tr:nth-child(even) {
             background-color: #f8fafc;
         }
         .ozet-tablo tbody tr:hover {
             background-color: #f0fdfa;
+        }
+        .ozet-tablo tbody tr:last-child td {
+            border-bottom: none;
+        }
+        .ozet-liste-ozet-kutu {
+            margin-top: 10px;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 10px 12px;
+            display: flex;
+            justify-content: flex-end;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
         }
         .num-col {
             text-align: right !important;
@@ -787,28 +1514,62 @@ def apply_styles():
             border-radius: 99px;
             white-space: nowrap;
         }
-        /* Kart içindeki kalem butonu için kompakt stil */
-        div[data-testid="stHorizontalBlock"] div.stButton > button.kalem-btn-ozel,
-        div[class*="st-key-kart_duzenle_"] button {
-            background-color: #f8fafc !important;
-            border: 1px solid #cbd5e1 !important;
-            border-radius: 8px !important;
-            padding: 4px 8px !important;
-            min-height: 32px !important;
-            height: 32px !important;
-            font-size: 14px !important;
-            line-height: 1 !important;
-            width: auto !important;
-            min-width: 34px !important;
-        }
-        div[class*="st-key-kart_duzenle_"] button:hover {
-            background-color: #e0f2fe !important;
-            border-color: #0284c7 !important;
-        }
-        div[class*="st-key-kart_duzenle_"] {
+        div[class*="st-key-kart_duzenle_"],
+        div[class*="st-key-kart_tam_ekran_"] {
             display: flex !important;
             justify-content: flex-end !important;
             align-items: center !important;
+            margin-top: 0 !important;
+            padding-right: 0px !important;
+            max-width: 100% !important;
+        }
+        div[class*="st-key-kart_duzenle_"] button,
+        div[class*="st-key-kart_tam_ekran_"] button {
+            background-color: #f8fafc !important;
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 10px !important;
+            padding: 6px 6px !important;
+            min-height: 36px !important;
+            height: 36px !important;
+            font-size: 14px !important;
+            line-height: 1 !important;
+            width: 34px !important;
+            min-width: 34px !important;
+            max-width: 34px !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+        }
+        div[class*="st-key-kart_duzenle_"] button:hover,
+        div[class*="st-key-kart_tam_ekran_"] button:hover {
+            background-color: #e0f2fe !important;
+            border-color: #0284c7 !important;
+        }
+        div[class*="st-key-cikis_klm_duz_"] {
+            display: flex !important;
+            justify-content: flex-end !important;
+            align-items: flex-start !important;
+            margin-top: 0 !important;
+            padding-right: 0px !important;
+            max-width: 100% !important;
+        }
+        div[class*="st-key-cikis_klm_duz_"] button {
+            background-color: #f8fafc !important;
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 10px !important;
+            padding: 6px 6px !important;
+            min-height: 36px !important;
+            height: 36px !important;
+            max-height: 36px !important;
+            font-size: 14px !important;
+            line-height: 1 !important;
+            width: 34px !important;
+            min-width: 34px !important;
+            max-width: 34px !important;
+            flex: 0 0 34px !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+        }
+        div[class*="st-key-cikis_klm_duz_"] button:hover {
+            background-color: #e0f2fe !important;
+            border-color: #0284c7 !important;
         }
         .sg-item-row {
             background: #f8fafc;
@@ -849,9 +1610,34 @@ def apply_styles():
                 flex: 1 1 0 !important;
                 min-width: 0 !important;
             }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]) {
-                flex: 0 0 42px !important;
-                min-width: 42px !important;
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]),
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_tam_ekran_"]) {
+                flex: 0 0 auto !important;
+                min-width: 34px !important;
+            }
+            div[class*="st-key-kart_duzenle_"] button,
+            div[class*="st-key-kart_tam_ekran_"] button {
+                width: 32px !important;
+                min-width: 32px !important;
+                max-width: 32px !important;
+                font-size: 12px !important;
+                padding: 4px !important;
+            }
+            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-cikis_klm_duz_"]) {
+                flex: 0 0 auto !important;
+                min-width: 34px !important;
+            }
+            div[class*="st-key-cikis_klm_duz_"] button {
+                width: 32px !important;
+                min-width: 32px !important;
+                max-width: 32px !important;
+                min-height: 36px !important;
+                height: 36px !important;
+                max-height: 36px !important;
+                font-size: 12px !important;
+                padding: 4px !important;
+                line-height: 1 !important;
+                border-radius: 10px !important;
             }
             .sg-hero-box {
                 padding: 11px 8px !important;
@@ -888,7 +1674,7 @@ def apply_styles():
             div[data-baseweb="select"] > div {
                 font-size: 12px !important;
             }
-            div.stButton > button:not(.kalem-btn-ozel) {
+            div.stButton > button:not([data-testid="stBaseButton-secondary"] [class*="kart_duzenle"]):not([data-testid="stBaseButton-secondary"] [class*="kart_tam_ekran"]) {
                 width: 100% !important;
                 min-width: 0 !important;
                 font-size: 10px !important;
@@ -900,15 +1686,6 @@ def apply_styles():
         """,
         unsafe_allow_html=True,
     )
-
-
-def _tarih_tr(iso_str):
-    if not iso_str:
-        return "-"
-    try:
-        return datetime.strptime(str(iso_str)[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
-    except ValueError:
-        return str(iso_str)
 
 
 def fatura_cikis_ekrani_bileseni():
@@ -923,8 +1700,33 @@ def fatura_cikis_ekrani_bileseni():
         st.session_state["cikis_faturasiz"] = False
     if "cikis_secili_id" not in st.session_state:
         st.session_state["cikis_secili_id"] = None
-    if "cikis_son_stok_id" not in st.session_state:
-        st.session_state["cikis_son_stok_id"] = None
+    if "cikis_secili_cari_id" not in st.session_state:
+        st.session_state["cikis_secili_cari_id"] = None
+    if "cikis_secili_stok_id" not in st.session_state:
+        st.session_state["cikis_secili_stok_id"] = None
+    if "cikis_duzenlenen_kalem_idx" not in st.session_state:
+        st.session_state["cikis_duzenlenen_kalem_idx"] = None
+    if "cikis_tam_ekran_belge" not in st.session_state:
+        st.session_state["cikis_tam_ekran_belge"] = None
+    if "cikis_liste_filtre" not in st.session_state:
+        st.session_state["cikis_liste_filtre"] = ""
+    if "cikis_arama_temizle_bekliyor" not in st.session_state:
+        st.session_state["cikis_arama_temizle_bekliyor"] = False
+    if "cikis_tur_filtre_kalici" not in st.session_state:
+        st.session_state["cikis_tur_filtre_kalici"] = "Tüm Türler"
+    if "cikis_gorunum_kalici" not in st.session_state:
+        st.session_state["cikis_gorunum_kalici"] = "Mobil Kartlar"
+
+    if st.session_state.get("cikis_tam_ekran_belge") and not hasattr(st, "dialog"):
+        with st.container(border=True):
+            b_sol, b_sag = st.columns([5.2, 1.4], gap="small")
+            with b_sol:
+                st.markdown("### 🖥️ Belge Kalemleri & Detayı")
+            with b_sag:
+                if st.button("✖ Kapat", key="cikis_tam_ekran_kapat", use_container_width=True):
+                    st.session_state["cikis_tam_ekran_belge"] = None
+                    st.rerun()
+            _belge_detay_icerigi_ciz(st.session_state["cikis_tam_ekran_belge"])
 
     if "cikis_pending_kalemler" in st.session_state:
         st.session_state["cikis_kalemler"] = st.session_state.pop("cikis_pending_kalemler")
@@ -940,11 +1742,15 @@ def fatura_cikis_ekrani_bileseni():
         fis_mod = bool(st.session_state.get("cikis_faturasiz", False))
         st.session_state["cikis_form_rev"] = yeni_rev
         st.session_state["cikis_secili_id"] = None
+        st.session_state["cikis_secili_cari_id"] = None
+        st.session_state["cikis_secili_stok_id"] = None
         st.session_state["cikis_kalemler"] = []
-        st.session_state["cikis_son_stok_id"] = None
+        st.session_state["cikis_duzenlenen_kalem_idx"] = None
         st.session_state[f"cikis_belge_no_input_{yeni_rev}"] = sonraki_cikis_belge_no(fis_mod)
         st.session_state[f"cikis_islem_tar_{yeni_rev}"] = date.today()
         st.session_state[f"cikis_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
+        st.session_state[f"cikis_cari_ara_{yeni_rev}"] = ""
+        st.session_state[f"cikis_urun_ara_{yeni_rev}"] = ""
         st.session_state[f"cikis_miktar_input_{yeni_rev}"] = ""
         st.session_state[f"cikis_birim_sec_{yeni_rev}"] = "m²"
         st.session_state[f"cikis_fiyat_input_{yeni_rev}"] = ""
@@ -962,6 +1768,7 @@ def fatura_cikis_ekrani_bileseni():
         st.session_state["cikis_form_rev"] = yeni_rev
         st.session_state["cikis_secili_id"] = int(belge_row["id"])
         st.session_state["cikis_faturasiz"] = fis_mod
+        st.session_state["cikis_duzenlenen_kalem_idx"] = None
 
         if belge_row.get("islem_tarihi"):
             try:
@@ -984,18 +1791,25 @@ def fatura_cikis_ekrani_bileseni():
             st.session_state[f"cikis_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
 
         cari_listesi = get_cariler()
-        secili_cari_idx = 0
-        for i, cari in enumerate(cari_listesi):
-            if cari["id"] == belge_row["cari_id"]:
-                secili_cari_idx = i + 1
+        eslesen_cari = None
+        for cari in cari_listesi:
+            if belge_row.get("cari_id") and cari["id"] == belge_row["cari_id"]:
+                eslesen_cari = cari
                 break
-        st.session_state[f"cikis_cari_sec_{yeni_rev}"] = secili_cari_idx
+            if belge_row.get("cari_unvan") and tr_lower(cari["unvan"]) == tr_lower(belge_row["cari_unvan"]):
+                eslesen_cari = cari
+                break
+
+        st.session_state["cikis_secili_cari_id"] = int(eslesen_cari["id"]) if eslesen_cari else None
+        st.session_state[f"cikis_cari_ara_{yeni_rev}"] = baslik_harfleri_buyut(
+            eslesen_cari["unvan"] if eslesen_cari else (belge_row.get("cari_unvan") or "")
+        )
 
         st.session_state["cikis_kalemler"] = [
             {
                 "stok_id": k["stok_id"],
                 "stok_kodu": k["stok_kodu"],
-                "stok_adi": k["stok_adi"],
+                "stok_adi": baslik_harfleri_buyut(k["stok_adi"]),
                 "birim": k["birim"],
                 "miktar": float(k["miktar"] or 0.0),
                 "birim_fiyat": float(k["birim_fiyat"] or 0.0),
@@ -1006,14 +1820,20 @@ def fatura_cikis_ekrani_bileseni():
         ilk_kalem = kalemler[0] if kalemler else None
 
         stoklar = get_stoklar()
-        secili_stok_idx = 0
+        eslesen_stok = None
         if ilk_kalem:
-            for i, stok in enumerate(stoklar):
-                if stok["id"] == ilk_kalem["stok_id"]:
-                    secili_stok_idx = i + 1
+            for stok in stoklar:
+                if ilk_kalem.get("stok_id") and stok["id"] == ilk_kalem["stok_id"]:
+                    eslesen_stok = stok
                     break
-        st.session_state[f"cikis_stok_sec_{yeni_rev}"] = secili_stok_idx
-        st.session_state["cikis_son_stok_id"] = ilk_kalem["stok_id"] if ilk_kalem else None
+                if tr_lower(stok["stok_adi"]) == tr_lower(ilk_kalem.get("stok_adi") or ""):
+                    eslesen_stok = stok
+                    break
+
+        st.session_state["cikis_secili_stok_id"] = int(eslesen_stok["id"]) if eslesen_stok else None
+        st.session_state[f"cikis_urun_ara_{yeni_rev}"] = baslik_harfleri_buyut(
+            eslesen_stok["stok_adi"] if eslesen_stok else (ilk_kalem.get("stok_adi") if ilk_kalem else "")
+        )
 
         ilk_birim = normalize_birim(ilk_kalem["birim"]) if ilk_kalem else "m²"
         ilk_miktar = sayiyi_metne_cevir(ilk_kalem["miktar"]) if ilk_kalem else ""
@@ -1024,7 +1844,11 @@ def fatura_cikis_ekrani_bileseni():
         st.session_state[f"cikis_birim_sec_{yeni_rev}"] = ilk_birim
         st.session_state[f"cikis_fiyat_input_{yeni_rev}"] = ilk_fiyat
         kdv_val = float(belge_row.get("kdv_orani") or 0.0)
-        st.session_state[f"cikis_kdv_sec_{yeni_rev}"] = sayiyi_metne_cevir(kdv_val) if kdv_val else ""
+        st.session_state[f"cikis_kdv_sec_{yeni_rev}"] = (
+            str(int(kdv_val))
+            if kdv_val.is_integer() and kdv_val > 0
+            else (sayiyi_metne_cevir(kdv_val) if kdv_val else "")
+        )
         st.session_state[f"cikis_en_input_{yeni_rev}"] = ""
         st.session_state[f"cikis_boy_input_{yeni_rev}"] = ""
         st.session_state[f"cikis_adet_input_{yeni_rev}"] = ""
@@ -1033,6 +1857,8 @@ def fatura_cikis_ekrani_bileseni():
     k_belge_no = f"cikis_belge_no_input_{rev}"
     k_islem_tar = f"cikis_islem_tar_{rev}"
     k_vade_tar = f"cikis_vade_tar_{rev}"
+    k_cari_ara = f"cikis_cari_ara_{rev}"
+    k_urun_ara = f"cikis_urun_ara_{rev}"
     k_miktar = f"cikis_miktar_input_{rev}"
     k_birim = f"cikis_birim_sec_{rev}"
     k_fiyat = f"cikis_fiyat_input_{rev}"
@@ -1047,6 +1873,10 @@ def fatura_cikis_ekrani_bileseni():
         st.session_state[k_islem_tar] = date.today()
     if k_vade_tar not in st.session_state:
         st.session_state[k_vade_tar] = date.today() + timedelta(days=15)
+    if k_cari_ara not in st.session_state:
+        st.session_state[k_cari_ara] = ""
+    if k_urun_ara not in st.session_state:
+        st.session_state[k_urun_ara] = ""
     if k_miktar not in st.session_state:
         st.session_state[k_miktar] = ""
     if k_birim not in st.session_state:
@@ -1127,8 +1957,9 @@ def fatura_cikis_ekrani_bileseni():
                 st.session_state["cikis_faturasiz"] = yeni_mod
                 if not duzenleme_aktif:
                     st.session_state[k_belge_no] = sonraki_cikis_belge_no(yeni_mod)
+                st.rerun()
 
-        c1, c2, c3 = st.columns([1.2, 1.0, 1.0], gap="small")
+        c1, c2, c3 = st.columns([1.1, 1.0, 1.0], gap="small")
         with c1:
             belge_no = st.text_input("Belge / Fiş No", key=k_belge_no)
         with c2:
@@ -1147,40 +1978,47 @@ def fatura_cikis_ekrani_bileseni():
         cariler = get_cariler()
         stoklar = get_stoklar()
 
-        cari_secenekleri = ["-Seçin-"] + [str(c["unvan"]) for c in cariler]
-        urun_secenekleri = ["-Seçin-"] + [str(s["stok_adi"]) for s in stoklar]
-
         col_mus, col_urn = st.columns(2, gap="small")
         with col_mus:
-            secili_cari_idx = st.selectbox(
-                "Müşteri / Cari Seçin",
-                options=range(len(cari_secenekleri)),
-                format_func=lambda i: cari_secenekleri[i],
-                key=f"cikis_cari_sec_{rev}",
+            cari_ara_val = st.text_input(
+                "Müşteri / Cari",
+                placeholder="",
+                key=k_cari_ara,
             )
-            secili_cari = cariler[secili_cari_idx - 1] if secili_cari_idx > 0 else None
-
         with col_urn:
-            secili_stok_idx = st.selectbox(
+            urun_ara_val = st.text_input(
                 "Ürün Adı",
-                options=range(len(urun_secenekleri)),
-                format_func=lambda i: urun_secenekleri[i],
-                key=f"cikis_stok_sec_{rev}",
+                placeholder="",
+                key=k_urun_ara,
             )
-            secili_stok = stoklar[secili_stok_idx - 1] if secili_stok_idx > 0 else None
-            secili_stok_id = secili_stok["id"] if secili_stok else None
-            if st.session_state["cikis_son_stok_id"] != secili_stok_id:
-                st.session_state["cikis_son_stok_id"] = secili_stok_id
-                st.session_state["cikis_pending_birim"] = (
-                    normalize_birim(secili_stok.get("birim")) if secili_stok else "m²"
-                )
-                st.session_state["cikis_pending_fiyat"] = ""
-                st.rerun()
 
-        if not stoklar:
-            st.warning("Kayıtlı stok kartı bulunamadı. Önce Stok Kartı Ekle ekranından ürün tanımlayın.")
+        cari_sorgu = baslik_harfleri_buyut(cari_ara_val)
+        q_cari = tr_lower(cari_sorgu)
+        secili_cari = None
+        if cari_sorgu:
+            for c_item in cariler:
+                if tr_lower(c_item.get("unvan")) == q_cari or (
+                    c_item.get("cari_kodu") and tr_lower(c_item.get("cari_kodu")) == q_cari
+                ):
+                    secili_cari = c_item
+                    break
+        st.session_state["cikis_secili_cari_id"] = int(secili_cari["id"]) if secili_cari else None
 
-        with st.expander("📐 Ölçü Hesaplayıcı (Opsiyonel - En × Boy × Adet)", expanded=False):
+        urun_sorgu = baslik_harfleri_buyut(urun_ara_val)
+        q_urun = tr_lower(urun_sorgu)
+        secili_stok = None
+        if urun_sorgu:
+            for s_item in stoklar:
+                if tr_lower(s_item.get("stok_adi")) == q_urun or (
+                    s_item.get("stok_kodu") and tr_lower(s_item.get("stok_kodu")) == q_urun
+                ):
+                    secili_stok = s_item
+                    break
+
+        secili_stok_id = int(secili_stok["id"]) if secili_stok else None
+        st.session_state["cikis_secili_stok_id"] = secili_stok_id
+
+        with st.expander("📐 Ölçü Gir (Opsiyonel - En × Boy × Adet)", expanded=False):
             m1, m2, m3 = st.columns(3)
             with m1:
                 en_str = st.text_input("En (cm)", placeholder="0,00", key=k_en)
@@ -1203,52 +2041,118 @@ def fatura_cikis_ekrani_bileseni():
         with k2:
             birim_str = st.selectbox("Birim", BIRIM_SECENEKLERI, key=k_birim)
         with k3:
-            fiyat_str = st.text_input("Satış Fiyatı (₺)", placeholder="0,00", key=k_fiyat)
+            fiyat_str = st.text_input("Satış Fiyatı(₺)", placeholder="0,00", key=k_fiyat)
         with k4:
             kdv_str = st.text_input("KDV (%)", placeholder="0,00", key=k_kdv)
 
-        kdv_orani = 0.0 if st.session_state["cikis_faturasiz"] else metni_sayiya_cevir(kdv_str)
+        kdv_temiz = re.sub(r"\D", "", str(kdv_str or ""))[:2]
+        kdv_orani = 0.0 if st.session_state["cikis_faturasiz"] else (float(kdv_temiz) if kdv_temiz else 0.0)
+        duz_kalem_idx = st.session_state.get("cikis_duzenlenen_kalem_idx")
 
-        if st.button("+ Kalem Ekle", type="primary", use_container_width=True, key=f"cikis_kalem_ekle_btn_{rev}"):
-            if not secili_stok:
-                st.error("Lütfen geçerli bir ürün seçin.")
-            else:
-                miktar_val = metni_sayiya_cevir(miktar_str)
-                fiyat_val = metni_sayiya_cevir(fiyat_str)
-                birim_temiz = normalize_birim(birim_str or secili_stok.get("birim") or "m²")
-                if miktar_val <= 0:
-                    st.error("Miktar sıfırdan büyük olmalıdır.")
-                else:
-                    tutar_val = round(miktar_val * fiyat_val, 2)
-                    st.session_state["cikis_kalemler"].append(
-                        {
-                            "stok_id": secili_stok["id"],
-                            "stok_kodu": secili_stok["stok_kodu"],
-                            "stok_adi": secili_stok["stok_adi"],
-                            "birim": birim_temiz,
-                            "miktar": miktar_val,
-                            "birim_fiyat": fiyat_val,
-                            "tutar": tutar_val,
-                        }
-                    )
-                    st.session_state["cikis_pending_miktar"] = ""
+        if duz_kalem_idx is not None and 0 <= duz_kalem_idx < len(st.session_state["cikis_kalemler"]):
+            st.info(f"Kalem #{duz_kalem_idx + 1} düzenleniyor. Güncellemek için aşağıdaki butona basın.")
+            ke_col1, ke_col2 = st.columns(2, gap="small")
+            with ke_col1:
+                if st.button("✔ Kalemi Güncelle", type="primary", use_container_width=True, key=f"cikis_kalem_guncelle_btn_{rev}"):
+                    if not urun_sorgu:
+                        st.error("Lütfen ürün adını girin.")
+                    else:
+                        miktar_val = metni_sayiya_cevir(miktar_str)
+                        fiyat_val = metni_sayiya_cevir(fiyat_str)
+                        birim_temiz = normalize_birim(birim_str or (secili_stok.get("birim") if secili_stok else "m²"))
+                        if miktar_val <= 0:
+                            st.error("Miktar sıfırdan büyük olmalıdır.")
+                        else:
+                            st.session_state["cikis_kalemler"][duz_kalem_idx] = {
+                                "stok_id": secili_stok["id"] if secili_stok else None,
+                                "stok_kodu": secili_stok["stok_kodu"] if secili_stok else "",
+                                "stok_adi": urun_sorgu,
+                                "birim": birim_temiz,
+                                "miktar": miktar_val,
+                                "birim_fiyat": fiyat_val,
+                                "tutar": round(miktar_val * fiyat_val, 2),
+                            }
+                            st.session_state["cikis_duzenlenen_kalem_idx"] = None
+                            st.session_state["cikis_pending_miktar"] = ""
+                            st.session_state["cikis_pending_fiyat"] = ""
+                            st.rerun()
+            with ke_col2:
+                if st.button("İptal", type="secondary", use_container_width=True, key=f"cikis_kalem_iptal_btn_{rev}"):
+                    st.session_state["cikis_duzenlenen_kalem_idx"] = None
                     st.rerun()
+        else:
+            if st.button(
+                "+ Kalem Ekle",
+                type="primary",
+                disabled=duzenleme_aktif,
+                use_container_width=True,
+                key=f"cikis_kalem_ekle_btn_{rev}",
+            ):
+                if not urun_sorgu:
+                    st.error("Lütfen ürün adını girin.")
+                else:
+                    miktar_val = metni_sayiya_cevir(miktar_str)
+                    fiyat_val = metni_sayiya_cevir(fiyat_str)
+                    birim_temiz = normalize_birim(birim_str or (secili_stok.get("birim") if secili_stok else "m²"))
+                    if miktar_val <= 0:
+                        st.error("Miktar sıfırdan büyük olmalıdır.")
+                    else:
+                        tutar_val = round(miktar_val * fiyat_val, 2)
+                        st.session_state["cikis_kalemler"].append(
+                            {
+                                "stok_id": secili_stok["id"] if secili_stok else None,
+                                "stok_kodu": secili_stok["stok_kodu"] if secili_stok else "",
+                                "stok_adi": urun_sorgu,
+                                "birim": birim_temiz,
+                                "miktar": miktar_val,
+                                "birim_fiyat": fiyat_val,
+                                "tutar": tutar_val,
+                            }
+                        )
+                        st.session_state["cikis_pending_miktar"] = ""
+                        st.rerun()
 
         kalemler = st.session_state["cikis_kalemler"]
         if kalemler:
             st.markdown("**Belge Kalemleri**")
             for idx, klm in enumerate(kalemler):
-                rk1, rk2 = st.columns([4.5, 1.0], gap="small")
+                rk1, rk2 = st.columns([7.5, 1.0], gap="small")
                 with rk1:
                     st.markdown(
-                        f'<div class="sg-item-row"><b>{klm["stok_adi"]}</b><br>'
+                        f'<div class="sg-item-row"><b>{baslik_harfleri_buyut(klm["stok_adi"])}</b><br>'
                         f'{format_tr(klm["miktar"])} {klm["birim"]} × ₺ {format_tr(klm["birim_fiyat"])} = '
                         f'<b>₺ {format_tr(klm["tutar"])}</b></div>',
                         unsafe_allow_html=True,
                     )
                 with rk2:
-                    if st.button("Sil", key=f"cikis_klm_sil_{idx}_{rev}", use_container_width=True):
-                        st.session_state["cikis_kalemler"].pop(idx)
+                    if st.button("✏️", key=f"cikis_klm_duz_{idx}_{rev}", use_container_width=False, help="Kalemi düzenle"):
+                        yeni_rev = st.session_state["cikis_form_rev"] + 1
+                        st.session_state["cikis_form_rev"] = yeni_rev
+                        st.session_state["cikis_duzenlenen_kalem_idx"] = idx
+                        st.session_state[f"cikis_belge_no_input_{yeni_rev}"] = belge_no
+                        st.session_state[f"cikis_islem_tar_{yeni_rev}"] = islem_tarihi
+                        st.session_state[f"cikis_vade_tar_{yeni_rev}"] = vade_tarihi
+                        st.session_state[f"cikis_cari_ara_{yeni_rev}"] = cari_sorgu
+                        st.session_state[f"cikis_kdv_sec_{yeni_rev}"] = kdv_temiz
+                        st.session_state[f"cikis_en_input_{yeni_rev}"] = ""
+                        st.session_state[f"cikis_boy_input_{yeni_rev}"] = ""
+                        st.session_state[f"cikis_adet_input_{yeni_rev}"] = ""
+
+                        eslesen_k_stok = None
+                        for s_row in stoklar:
+                            if klm.get("stok_id") and s_row["id"] == klm["stok_id"]:
+                                eslesen_k_stok = s_row
+                                break
+                            if tr_lower(s_row["stok_adi"]) == tr_lower(klm.get("stok_adi") or ""):
+                                eslesen_k_stok = s_row
+                                break
+                        st.session_state["cikis_secili_stok_id"] = int(eslesen_k_stok["id"]) if eslesen_k_stok else None
+                        st.session_state[f"cikis_urun_ara_{yeni_rev}"] = baslik_harfleri_buyut(
+                            eslesen_k_stok["stok_adi"] if eslesen_k_stok else (klm.get("stok_adi") or "")
+                        )
+                        st.session_state[f"cikis_miktar_input_{yeni_rev}"] = sayiyi_metne_cevir(klm["miktar"])
+                        st.session_state[f"cikis_birim_sec_{yeni_rev}"] = normalize_birim(klm["birim"])
+                        st.session_state[f"cikis_fiyat_input_{yeni_rev}"] = sayiyi_metne_cevir(klm["birim_fiyat"])
                         st.rerun()
 
         ara_toplam = sum(float(k["tutar"]) for k in kalemler)
@@ -1280,13 +2184,14 @@ def fatura_cikis_ekrani_bileseni():
                 if not kalemler:
                     st.error("Kaydetmek için en az bir satış kalemi ekleyin.")
                 else:
+                    cari_adi_kayit = cari_sorgu or "Perakende Müşteri"
                     ok, msg = cikis_belgesini_veritabanina_kaydet(
                         belge_no=temiz_belge_no,
                         faturasiz=st.session_state["cikis_faturasiz"],
                         islem_tarihi=islem_tarihi,
                         vade_tarihi=vade_tarihi,
                         cari_id=secili_cari["id"] if secili_cari else None,
-                        cari_unvan=secili_cari["unvan"] if secili_cari else "Perakende Müşteri",
+                        cari_unvan=cari_adi_kayit,
                         kalemler=kalemler,
                         kdv_orani=kdv_orani,
                         duzenlenen_id=None,
@@ -1307,19 +2212,62 @@ def fatura_cikis_ekrani_bileseni():
                 key=f"cikis_duzenle_btn_{rev}",
             ):
                 temiz_belge_no = str(belge_no or "").strip()
+                guncel_kalemler = [dict(k) for k in kalemler]
+
+                miktar_val_duz = metni_sayiya_cevir(miktar_str)
+                fiyat_val_duz = metni_sayiya_cevir(fiyat_str)
+                birim_temiz_duz = normalize_birim(
+                    birim_str or (secili_stok.get("birim") if secili_stok else "m²")
+                )
+
+                if duz_kalem_idx is not None and 0 <= duz_kalem_idx < len(guncel_kalemler):
+                    if urun_sorgu and miktar_val_duz > 0:
+                        guncel_kalemler[duz_kalem_idx] = {
+                            "stok_id": secili_stok["id"] if secili_stok else guncel_kalemler[duz_kalem_idx].get("stok_id"),
+                            "stok_kodu": secili_stok["stok_kodu"] if secili_stok else guncel_kalemler[duz_kalem_idx].get("stok_kodu", ""),
+                            "stok_adi": urun_sorgu,
+                            "birim": birim_temiz_duz,
+                            "miktar": miktar_val_duz,
+                            "birim_fiyat": fiyat_val_duz,
+                            "tutar": round(miktar_val_duz * fiyat_val_duz, 2),
+                        }
+                elif guncel_kalemler and miktar_val_duz > 0:
+                    guncel_kalemler[0] = {
+                        "stok_id": secili_stok["id"] if secili_stok else guncel_kalemler[0].get("stok_id"),
+                        "stok_kodu": secili_stok["stok_kodu"] if secili_stok else guncel_kalemler[0].get("stok_kodu", ""),
+                        "stok_adi": urun_sorgu or guncel_kalemler[0].get("stok_adi", ""),
+                        "birim": birim_temiz_duz,
+                        "miktar": miktar_val_duz,
+                        "birim_fiyat": fiyat_val_duz,
+                        "tutar": round(miktar_val_duz * fiyat_val_duz, 2),
+                    }
+                elif not guncel_kalemler and urun_sorgu and miktar_val_duz > 0:
+                    guncel_kalemler.append(
+                        {
+                            "stok_id": secili_stok["id"] if secili_stok else None,
+                            "stok_kodu": secili_stok["stok_kodu"] if secili_stok else "",
+                            "stok_adi": urun_sorgu,
+                            "birim": birim_temiz_duz,
+                            "miktar": miktar_val_duz,
+                            "birim_fiyat": fiyat_val_duz,
+                            "tutar": round(miktar_val_duz * fiyat_val_duz, 2),
+                        }
+                    )
+
                 if not temiz_belge_no:
                     st.error("Belge / Fiş numarası boş bırakılamaz.")
-                elif not kalemler:
-                    st.error("Güncellemek için en az bir satış kalemi ekleyin.")
+                elif not guncel_kalemler:
+                    st.error("Güncellemek için en az bir satış kalemi ekleyin veya geçerli miktar girin.")
                 else:
+                    cari_adi_kayit = cari_sorgu or "Perakende Müşteri"
                     ok, msg = cikis_belgesini_veritabanina_kaydet(
                         belge_no=temiz_belge_no,
                         faturasiz=st.session_state["cikis_faturasiz"],
                         islem_tarihi=islem_tarihi,
                         vade_tarihi=vade_tarihi,
                         cari_id=secili_cari["id"] if secili_cari else None,
-                        cari_unvan=secili_cari["unvan"] if secili_cari else "Perakende Müşteri",
-                        kalemler=kalemler,
+                        cari_unvan=cari_adi_kayit,
+                        kalemler=guncel_kalemler,
                         kdv_orani=kdv_orani,
                         duzenlenen_id=st.session_state["cikis_secili_id"],
                     )
@@ -1356,115 +2304,161 @@ def fatura_cikis_ekrani_bileseni():
                 formu_temizle()
                 st.rerun()
 
-    st.markdown(
-        """<div class="sg-header-bar" style="margin-top:12px;">
-<span style="font-weight:700; color:#0f172a;">📋 Stok Çıkış Listesi & Hızlı İşlem</span>
-</div>""",
-        unsafe_allow_html=True,
-    )
+    with st.expander(f"📋 Stok Çıkış Listesi ({len(tum_belgeler)} Kayıt)", expanded=False):
+        if not tum_belgeler:
+            st.info("Henüz kayıtlı satış faturası veya fişi bulunmuyor. Yukarıdaki formdan ilk belgenizi ekleyebilirsiniz.")
+        else:
+            arama_key = f"cikis_arama_{rev}"
+            if st.session_state.get("cikis_arama_temizle_bekliyor"):
+                st.session_state[arama_key] = ""
+                st.session_state["cikis_arama_temizle_bekliyor"] = False
 
-    if not tum_belgeler:
-        st.info("Henüz kayıtlı satış faturası veya fişi bulunmuyor. Yukarıdaki formdan ilk belgenizi ekleyebilirsiniz.")
-    else:
-        arama = st.text_input("Ara", placeholder="", label_visibility="collapsed", key=f"cikis_arama_{rev}")
+            def _arama_bitti_uygula():
+                girilen = str(st.session_state.get(arama_key) or "").strip()
+                st.session_state["cikis_liste_filtre"] = girilen
+                st.session_state["cikis_arama_temizle_bekliyor"] = True
 
-        filtre_col1, filtre_col2 = st.columns(2, gap="small")
-        with filtre_col1:
-            secilen_tur = st.selectbox(
-                "Belge Türü",
-                ["Tüm Türler", "Satış Faturası", "Faturasız Satış Fişi"],
-                key=f"cikis_tur_filtre_{rev}",
+            st.text_input(
+                "Ara",
+                placeholder="🔍 Ara...",
+                label_visibility="collapsed",
+                key=arama_key,
+                on_change=_arama_bitti_uygula,
             )
-        with filtre_col2:
-            gorunum_turu = st.selectbox("Görünüm Türü", ["Mobil Kartlar", "Özet Tablo"], key=f"cikis_gorunum_{rev}")
 
-        filtrelenen = tum_belgeler
-        if secilen_tur != "Tüm Türler":
-            filtrelenen = [b for b in filtrelenen if (b.get("belge_turu") or "Satış Faturası") == secilen_tur]
-        if arama.strip():
-            q = arama.strip().lower()
-            filtrelenen = [
-                b
-                for b in filtrelenen
-                if q in str(b.get("belge_no") or "").lower()
-                or q in str(b.get("cari_unvan") or "").lower()
-                or q in str(b.get("islem_tarihi") or "").lower()
-            ]
+            aktif_filtre = str(st.session_state.get("cikis_liste_filtre") or "").strip()
+            if aktif_filtre:
+                f_col1, f_col2 = st.columns([4.2, 1.3], gap="small")
+                with f_col1:
+                    st.caption(f"Filtre: **{aktif_filtre}**")
+                with f_col2:
+                    if st.button("Temizle", key=f"cikis_filtre_temizle_{rev}", use_container_width=True):
+                        st.session_state["cikis_liste_filtre"] = ""
+                        st.session_state["cikis_arama_temizle_bekliyor"] = True
+                        st.rerun()
 
-        st.caption(f"Gösterilen kayıt: {len(filtrelenen)} / {len(tum_belgeler)}")
+            filtre_col1, filtre_col2 = st.columns(2, gap="small")
+            with filtre_col1:
+                tur_secenekleri = ["Tüm Türler", "Satış Faturası", "Faturasız Satış Fişi"]
+                secilen_tur = st.selectbox(
+                    "Belge Türü",
+                    tur_secenekleri,
+                    index=tur_secenekleri.index(st.session_state["cikis_tur_filtre_kalici"])
+                    if st.session_state["cikis_tur_filtre_kalici"] in tur_secenekleri
+                    else 0,
+                    key=f"cikis_tur_filtre_{rev}",
+                )
+                st.session_state["cikis_tur_filtre_kalici"] = secilen_tur
+            with filtre_col2:
+                gorunum_secenekleri = ["Mobil Kartlar", "Özet Tablo"]
+                gorunum_turu = st.selectbox(
+                    "Görünüm Türü",
+                    gorunum_secenekleri,
+                    index=gorunum_secenekleri.index(st.session_state["cikis_gorunum_kalici"])
+                    if st.session_state["cikis_gorunum_kalici"] in gorunum_secenekleri
+                    else 0,
+                    key=f"cikis_gorunum_{rev}",
+                )
+                st.session_state["cikis_gorunum_kalici"] = gorunum_turu
 
-        if not filtrelenen:
-            st.info("Gösterilecek stok çıkış belgesi bulunamadı.")
-        elif gorunum_turu == "Mobil Kartlar":
-            for b in filtrelenen:
-                b_id = int(b["id"])
-                cari_ad = b.get("cari_unvan") or "Perakende Müşteri"
-                belge_tur = b.get("belge_turu") or "Satış Faturası"
-                kdv_orani_b = float(b.get("kdv_orani") or 0.0)
-                ara_top_b = float(b.get("ara_toplam") or 0.0)
-                kdv_tut_b = float(b.get("kdv_tutari") or 0.0)
-                genel_top_b = float(b.get("genel_toplam") or 0.0)
+            filtrelenen = tum_belgeler
+            if secilen_tur != "Tüm Türler":
+                filtrelenen = [b for b in filtrelenen if (b.get("belge_turu") or "Satış Faturası") == secilen_tur]
+            if aktif_filtre:
+                q = tr_lower(aktif_filtre)
+                filtrelenen = [
+                    b
+                    for b in filtrelenen
+                    if q in tr_lower(b.get("belge_no"))
+                    or q in tr_lower(b.get("cari_unvan"))
+                    or q in tr_lower(b.get("islem_tarihi"))
+                    or any(q in tr_lower(k.get("stok_adi")) for k in (b.get("kalemler") or []))
+                ]
 
-                kalem_satirlari_html = "".join(
-                    f"""<tr>
-<td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{k['stok_adi']}</td>
-<td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
-<td style="padding:6px 8px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
+            st.caption(f"Gösterilen kayıt: {len(filtrelenen)} (Toplam: {len(tum_belgeler)})")
+
+            if not filtrelenen:
+                st.info("Gösterilecek stok çıkış belgesi bulunamadı.")
+            elif gorunum_turu == "Mobil Kartlar":
+                kart_alani = st.container(height=620, border=False)
+                with kart_alani:
+                    for b in filtrelenen:
+                        b_id = int(b["id"])
+                        cari_ad = baslik_harfleri_buyut(b.get("cari_unvan") or "Perakende Müşteri")
+                        belge_tur = b.get("belge_turu") or "Satış Faturası"
+                        kdv_orani_b = float(b.get("kdv_orani") or 0.0)
+                        ara_top_b = float(b.get("ara_toplam") or 0.0)
+                        kdv_tut_b = float(b.get("kdv_tutari") or 0.0)
+                        genel_top_b = float(b.get("genel_toplam") or 0.0)
+
+                        kalem_satirlari_html = "".join(
+                            f"""<tr>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; font-weight:600; color:#0f172a;">{baslik_harfleri_buyut(k['stok_adi'])}</td>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; text-align:right; color:#334155; white-space:nowrap;">{format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])}</td>
+<td style="padding:8px 10px; border-bottom:1px solid #f1f5f9; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(k['tutar'])}</td>
 </tr>"""
-                    for k in (b.get("kalemler") or [])
-                ) or """<tr>
-<td colspan="3" style="padding:8px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
+                            for k in (b.get("kalemler") or [])
+                        ) or """<tr>
+<td colspan="3" style="padding:10px; text-align:center; color:#64748b;">Kalem kaydı bulunmuyor</td>
 </tr>"""
 
-                with st.container(border=True):
-                    kart_ust_sol, kart_ust_sag = st.columns([4.5, 1.0], gap="small")
-                    with kart_ust_sol:
-                        st.markdown(
-                            f"""<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-<span style="font-weight:700; font-size:14px; color:#0f172a;">{b['belge_no']}</span>
+                        with st.container(border=True):
+                            kart_ust_sol, kart_ust_sag = st.columns([4.2, 2.4], gap="small")
+                            with kart_ust_sol:
+                                st.markdown(
+                                    f"""<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+<span style="font-weight:700; font-size:15px; color:#0f172a;">{b['belge_no']}</span>
 <span class="kat-rozet">{belge_tur}</span>
 </div>
 <div style="font-size:12px; color:#64748b; margin-top:2px;">{cari_ad} • {_tarih_tr(b['islem_tarihi'])}</div>""",
-                            unsafe_allow_html=True,
-                        )
-                    with kart_ust_sag:
-                        st.button(
-                            "✏️",
-                            key=f"kart_duzenle_{b_id}_{rev}",
-                            on_click=belgeyi_forma_aktar,
-                            args=(b_id,),
-                            help="Belgeyi düzenlemek için forma aktar",
-                        )
+                                    unsafe_allow_html=True,
+                                )
+                            with kart_ust_sag:
+                                b_duz, b_tam = st.columns(2, gap="small")
+                                with b_duz:
+                                    st.button(
+                                        "✏️",
+                                        key=f"kart_duzenle_{b_id}_{rev}",
+                                        on_click=belgeyi_forma_aktar,
+                                        args=(b_id,),
+                                        help="Belgeyi düzenlemek için forma aktar",
+                                    )
+                                with b_tam:
+                                    if st.button(
+                                        "⛶",
+                                        key=f"kart_tam_ekran_{b_id}_{rev}",
+                                        help="Belge kalemlerini ve detayını tam ekran aç",
+                                    ):
+                                        cikis_belge_kalem_tam_ekran_ac(b)
 
-                    st.markdown(
-                        f"""<div style="font-size:12px; color:#334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:4px 0 6px 0;">
-<span>📌 Durum: <strong>{b['durum']}</strong></span>
+                            st.markdown(
+                                f"""<div style="font-size:12px; color:#334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:6px 0 6px 0;">
+<span>📌 Durum: <strong style="color:#0f766e;">{b['durum']}</strong></span>
 <span>💰 Genel Toplam: <strong style="color:#0f766e;">₺ {format_tr(genel_top_b)}</strong></span>
 </div>
 <details style="border-top:1px solid #e2e8f0; padding-top:8px; margin-top:4px;">
 <summary style="list-style:none; cursor:pointer; font-size:12px; font-weight:700; color:#0f766e;">
 &gt; Detay &amp; İşlem
 </summary>
-<div style="margin-top:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px; font-size:12px; color:#1e293b;">
-<div style="display:flex; justify-content:space-between; border-bottom:1px dashed #cbd5e1; padding-bottom:8px; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+<div style="margin-top:8px; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:12px; font-size:12.5px; color:#0f172a;">
+<div style="display:flex; justify-content:space-between; border-bottom:1px dashed #cbd5e1; padding-bottom:8px; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
 <div>
-<div style="font-weight:700; color:#0f172a; font-size:13px;">{belge_tur.upper()}</div>
-<div style="color:#475569; margin-top:2px;">Belge No: <strong>{b['belge_no']}</strong></div>
-<div style="color:#475569;">Cari: <strong>{cari_ad}</strong></div>
+<div style="font-weight:700; color:#0f172a; font-size:13.5px;">{belge_tur.upper()}</div>
+<div style="color:#0f172a; margin-top:2px;">Belge No: <strong>{b['belge_no']}</strong></div>
+<div style="color:#0f172a;">Cari: <strong>{cari_ad}</strong></div>
 </div>
 <div style="text-align:right;">
-<div style="color:#475569;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
-<div style="color:#475569;">Vade: <strong>{_tarih_tr(b.get('vade_tarihi'))}</strong></div>
-<div style="color:#0f766e; font-weight:700; margin-top:2px;">{b.get('durum') or 'STOK DÜŞÜLDÜ'}</div>
+<div style="color:#0f172a;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
+<div style="color:#0f172a;">Vade: <strong>{_tarih_tr(b.get('vade_tarihi'))}</strong></div>
 </div>
 </div>
 <div style="overflow-x:auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;">
-<table style="width:100%; border-collapse:collapse; font-size:11.5px;">
+<table style="width:100%; border-collapse:collapse; font-size:12px;">
 <thead>
-<tr style="background:#f1f5f9; color:#334155;">
-<th style="padding:6px 8px; text-align:left;">Ürün / Kalem</th>
-<th style="padding:6px 8px; text-align:right;">Miktar × Fiyat</th>
-<th style="padding:6px 8px; text-align:right;">Tutar</th>
+<tr style="background:#164e63; color:#ffffff;">
+<th style="padding:8px 10px; text-align:left; color:#ffffff;">Ürün / Kalem</th>
+<th style="padding:8px 10px; text-align:right; color:#ffffff;">Miktar × Fiyat</th>
+<th style="padding:8px 10px; text-align:right; color:#ffffff;">Tutar</th>
 </tr>
 </thead>
 <tbody>
@@ -1472,47 +2466,53 @@ def fatura_cikis_ekrani_bileseni():
 </tbody>
 </table>
 </div>
-<div style="margin-top:8px; display:flex; justify-content:flex-end;">
-<table style="width:240px; max-width:100%; border-collapse:collapse; font-size:12px;">
+<div style="margin-top:10px; display:flex; justify-content:flex-end;">
+<table style="width:250px; max-width:100%; border-collapse:collapse; font-size:12.5px;">
 <tr>
-<td style="padding:3px 6px; text-align:left; color:#334155;">Ara Toplam</td>
-<td style="padding:3px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
+<td style="padding:4px 6px; text-align:left; color:#334155;">Ara Toplam</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(ara_top_b)}</td>
 </tr>
 <tr>
-<td style="padding:3px 6px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
-<td style="padding:3px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
+<td style="padding:4px 6px; text-align:left; color:#334155;">KDV (%{format_tr(kdv_orani_b)})</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(kdv_tut_b)}</td>
 </tr>
 <tr style="background:#e2e8f0;">
-<td style="padding:5px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
-<td style="padding:5px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
+<td style="padding:6px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
+<td style="padding:6px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(genel_top_b)}</td>
 </tr>
 </table>
 </div>
 </div>
 </details>""",
-                        unsafe_allow_html=True,
+                                unsafe_allow_html=True,
+                            )
+            else:
+                satirlar_html = []
+                for b in filtrelenen:
+                    cari_ad = baslik_harfleri_buyut(b.get("cari_unvan") or "Perakende Müşteri")
+                    kalem_ozet = "<br>".join(
+                        f"{baslik_harfleri_buyut(k['stok_adi'])} ({format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])})"
+                        for k in (b.get("kalemler") or [])
+                    ) or "-"
+                    satirlar_html.append(
+                        f"<tr>"
+                        f"<td><strong>{b['belge_no']}</strong><br><span style=\"font-size:11px;color:#475569;\">{b.get('belge_turu') or 'Satış Faturası'}</span></td>"
+                        f"<td>{_tarih_tr(b.get('islem_tarihi'))}<br><span style=\"font-size:11px;color:#475569;\">Vade: {_tarih_tr(b.get('vade_tarihi'))}</span></td>"
+                        f"<td>{cari_ad}</td>"
+                        f"<td style=\"white-space:normal;min-width:160px;\">{kalem_ozet}</td>"
+                        f"<td class=\"num-col\">₺ {format_tr(b.get('ara_toplam', 0.0))}</td>"
+                        f"<td class=\"num-col\">%{format_tr(b.get('kdv_orani', 0.0))}<br><span style=\"font-size:11px;color:#475569;\">₺ {format_tr(b.get('kdv_tutari', 0.0))}</span></td>"
+                        f"<td style=\"color:#0f766e;font-weight:700;\">{b.get('durum') or 'STOK DÜŞÜLDÜ'}</td>"
+                        f"<td class=\"num-col\"><strong>₺ {format_tr(b.get('genel_toplam', 0.0))}</strong></td>"
+                        f"</tr>"
                     )
-        else:
-            satirlar_html = []
-            for b in filtrelenen:
-                kalem_ozet = "<br>".join(
-                    f"{k['stok_adi']} ({format_tr(k['miktar'])} {k['birim']} × ₺ {format_tr(k['birim_fiyat'])})"
-                    for k in (b.get("kalemler") or [])
-                ) or "-"
-                satirlar_html.append(
-                    f"<tr>"
-                    f"<td><strong>{b['belge_no']}</strong><br><span style=\"font-size:11px;color:#64748b;\">{b.get('belge_turu') or 'Satış Faturası'}</span></td>"
-                    f"<td>{_tarih_tr(b.get('islem_tarihi'))}<br><span style=\"font-size:11px;color:#64748b;\">Vade: {_tarih_tr(b.get('vade_tarihi'))}</span></td>"
-                    f"<td>{b.get('cari_unvan') or 'Perakende Müşteri'}</td>"
-                    f"<td style=\"white-space:normal;min-width:160px;\">{kalem_ozet}</td>"
-                    f"<td class=\"num-col\">₺ {format_tr(b.get('ara_toplam', 0.0))}</td>"
-                    f"<td class=\"num-col\">%{format_tr(b.get('kdv_orani', 0.0))}<br><span style=\"font-size:11px;color:#64748b;\">₺ {format_tr(b.get('kdv_tutari', 0.0))}</span></td>"
-                    f"<td>{b.get('durum') or 'STOK DÜŞÜLDÜ'}</td>"
-                    f"<td class=\"num-col\"><strong>₺ {format_tr(b.get('genel_toplam', 0.0))}</strong></td>"
-                    f"</tr>"
-                )
-            st.markdown(
-                f"""<div class="ozet-tablo-wrap">
+
+                liste_ara_top = sum(float(b.get("ara_toplam") or 0.0) for b in filtrelenen)
+                liste_kdv_top = sum(float(b.get("kdv_tutari") or 0.0) for b in filtrelenen)
+                liste_genel_top = sum(float(b.get("genel_toplam") or 0.0) for b in filtrelenen)
+
+                tablo_html = (
+                    f"""<div class="ozet-tablo-wrap">
 <table class="ozet-tablo">
 <thead>
 <tr>
@@ -1530,30 +2530,71 @@ def fatura_cikis_ekrani_bileseni():
 {"".join(satirlar_html)}
 </tbody>
 </table>
-</div>""",
-                unsafe_allow_html=True,
-            )
-            secenekler = {
-                f"{b['belge_no']} - {b.get('cari_unvan') or 'Perakende Müşteri'}": int(b["id"])
-                for b in filtrelenen
-            }
-            secilen_etiket = st.selectbox(
-                "Düzenlemek için belge seçin",
-                ["— Belge Seçin —"] + list(secenekler.keys()),
-                key=f"cikis_tablo_sec_{rev}",
-            )
-            if secilen_etiket != "— Belge Seçin —":
-                st.button(
-                    "📌 Seçili Kaydı Forma Aktar",
-                    type="secondary",
-                    on_click=belgeyi_forma_aktar,
-                    args=(secenekler[secilen_etiket],),
-                    use_container_width=True,
-                    key=f"cikis_tablo_aktar_{rev}",
+</div>
+<div class="ozet-liste-ozet-kutu">
+<table style="width:280px; max-width:100%; border-collapse:collapse; font-size:13px;">
+<tr>
+<td style="padding:4px 6px; text-align:left; color:#334155;">Ara Toplam</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(liste_ara_top)}</td>
+</tr>
+<tr>
+<td style="padding:4px 6px; text-align:left; color:#334155;">KDV Toplamı</td>
+<td style="padding:4px 6px; text-align:right; font-weight:600; color:#0f172a; white-space:nowrap;">₺ {format_tr(liste_kdv_top)}</td>
+</tr>
+<tr style="background:#e2e8f0;">
+<td style="padding:6px 6px; text-align:left; font-weight:700; color:#0f172a;">Genel Toplam</td>
+<td style="padding:6px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(liste_genel_top)}</td>
+</tr>
+</table>
+</div>"""
                 )
+
+                if len(filtrelenen) > 5:
+                    tablo_alani = st.container(height=420, border=False)
+                    with tablo_alani:
+                        st.markdown(tablo_html, unsafe_allow_html=True)
+                else:
+                    st.markdown(tablo_html, unsafe_allow_html=True)
+
+                secenekler = {
+                    f"{b['belge_no']} - {baslik_harfleri_buyut(b.get('cari_unvan') or 'Perakende Müşteri')}": int(b["id"])
+                    for b in filtrelenen
+                }
+                secilen_etiket = st.selectbox(
+                    "Düzenlemek için belge seçin",
+                    ["— Belge Seçin —"] + list(secenekler.keys()),
+                    key=f"cikis_tablo_sec_{rev}",
+                )
+                if secilen_etiket != "— Belge Seçin —":
+                    st.button(
+                        "📌 Seçili Kaydı Forma Aktar",
+                        type="secondary",
+                        on_click=belgeyi_forma_aktar,
+                        args=(secenekler[secilen_etiket],),
+                        use_container_width=True,
+                        key=f"cikis_tablo_aktar_{rev}",
+                    )
+
+    cari_onerileri_veri = [
+        {
+            "unvan": baslik_harfleri_buyut(c.get("unvan")),
+            "kod": str(c.get("cari_kodu") or ""),
+            "alt": f"{c.get('cari_kodu') or ''} • {c.get('grup') or 'Müşteri'}".strip(" •"),
+        }
+        for c in cariler
+    ]
+    stok_onerileri_veri = [
+        {
+            "ad": baslik_harfleri_buyut(s.get("stok_adi")),
+            "kod": str(s.get("stok_kodu") or ""),
+            "birim": normalize_birim(s.get("birim")),
+        }
+        for s in stoklar
+    ]
 
     canli_para_formati_aktif_et()
     tiklaninca_buyuyen_kutulari_aktif_et()
+    acilir_oneri_listesini_aktif_et(cari_onerileri_veri, stok_onerileri_veri)
 
 
 if __name__ == "__main__":

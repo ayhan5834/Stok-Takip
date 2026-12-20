@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""STOK TAKİP PROGRAMI - Yıl Sonu Raporu Mobil Web Modülü."""
+"""STOK TAKİP PROGRAMI - Yıl Sonu Raporu Mobil Web Modülü (Düzenlenmiş)."""
 from __future__ import annotations
 
-import calendar
 import html
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import streamlit as st
 
@@ -40,14 +40,7 @@ def _tr_sayi(deger: float | int | None, ondalik: int = 2) -> str:
 
 
 def _db_yolu_bul() -> Path | None:
-    oncelikli = [
-        "stok_takip.db",
-        "muhasebe.db",
-        "on_muhasebe.db",
-        "veritabani.db",
-        "database.db",
-        "data.db",
-    ]
+    oncelikli = ["stok_takip.db"]
     for ad in oncelikli:
         aday = BASE_DIR / ad
         if aday.is_file():
@@ -59,9 +52,18 @@ def _db_yolu_bul() -> Path | None:
     return None
 
 
-def _tarih_coz(deger: str | None) -> date | None:
+def _baglan(db_yolu: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_yolu), timeout=15, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 15000")
+    return conn
+
+
+def _tarih_coz(deger: Any) -> date | None:
     if not deger:
         return None
+    if isinstance(deger, (datetime, date)):
+        return deger.date() if isinstance(deger, datetime) else deger
     s = str(deger).strip()[:10]
     for kalip in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%Y/%m/%d"):
         try:
@@ -71,21 +73,45 @@ def _tarih_coz(deger: str | None) -> date | None:
     return None
 
 
-def _sutun_sec(sutunlar: list[str], adaylar: list[str]) -> str | None:
+def _to_float(val: Any) -> float:
+    if val is None or val == "":
+        return 0.0
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace("₺", "").replace("TL", "").strip()
+    if not s:
+        return 0.0
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _tablo_kolonlari(conn: sqlite3.Connection, tablo: str) -> list[str]:
+    cur = conn.cursor()
+    cur.execute(f"PRAGMA table_info([{tablo}])")
+    return [r[1] for r in cur.fetchall()]
+
+
+def _sutun_sec(sutunlar: list[str], adaylar: tuple[str, ...]) -> str | None:
     kucuk = {c.lower(): c for c in sutunlar}
     for aday in adaylar:
-        if aday.lower() in kucuk:
-            return kucuk[aday.lower()]
+        if aday in kucuk:
+            return kucuk[aday]
     for aday in adaylar:
-        for c in sutunlar:
-            if aday.lower() in c.lower():
-                return c
+        for c_low, c_orig in kucuk.items():
+            if aday in c_low:
+                return c_orig
     return None
 
 
-def _yillik_veri_hesapla(secili_yil: int) -> list[dict]:
+def _yillik_veri_hesapla(secili_yil: int) -> list[dict[str, Any]]:
     bugun = date.today()
-    aylik = []
+    aylik: list[dict[str, Any]] = []
     for ay_no in range(1, 13):
         if secili_yil < bugun.year or (secili_yil == bugun.year and ay_no < bugun.month):
             durum = "Tamamlandı"
@@ -112,87 +138,186 @@ def _yillik_veri_hesapla(secili_yil: int) -> list[dict]:
     if db_yolu is None:
         return aylik
 
+    yil_bas = f"{secili_yil:04d}-01-01"
+    yil_bit = f"{secili_yil:04d}-12-31"
+
     try:
-        conn = sqlite3.connect(str(db_yolu))
-        cur = conn.cursor()
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        tablolar = [r[0] for r in cur.fetchall()]
+        with _baglan(db_yolu) as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tablolar = [r[0] for r in cur.fetchall()]
+            tablo_map = {t.lower(): t for t in tablolar}
 
-        # 1. Alış / Satış / Fatura / Stok Hareketleri
-        hareket_tablo = None
-        for t in tablolar:
-            tl = t.lower()
-            if any(k in tl for k in ("fatura", "stok_hareket", "stokhareket", "hareket")):
-                hareket_tablo = t
-                break
+            # 1a) Öncelik: mevcut belge tabloları
+            belge_okundu = False
+            stok_maliyet_map: dict[str, float] = {}
+            if "stok_kartlari" in tablo_map:
+                sk_tablo = tablo_map["stok_kartlari"]
+                sk_cols = _tablo_kolonlari(conn, sk_tablo)
+                sk_id = _sutun_sec(sk_cols, ("id", "stok_id"))
+                sk_ad = _sutun_sec(sk_cols, ("stok_adi", "ad", "isim", "urun_adi"))
+                sk_mal = _sutun_sec(sk_cols, ("alis_fiyati", "maliyet", "birim_maliyet"))
+                if sk_mal:
+                    cur.execute(f"SELECT * FROM [{sk_tablo}]")
+                    for sk_row in cur.fetchall():
+                        mf = _to_float(sk_row[sk_mal])
+                        if sk_id and sk_row[sk_id] is not None:
+                            stok_maliyet_map[f"id:{sk_row[sk_id]}"] = mf
+                        if sk_ad and sk_row[sk_ad]:
+                            stok_maliyet_map[f"ad:{str(sk_row[sk_ad]).strip().lower()}"] = mf
 
-        if hareket_tablo:
-            cur.execute(f"PRAGMA table_info('{hareket_tablo}')")
-            cols = [r[1] for r in cur.fetchall()]
-            col_tarih = _sutun_sec(cols, ["tarih", "fatura_tarihi", "islem_tarihi", "date"])
-            col_tur = _sutun_sec(cols, ["tur", "islem_turu", "tip", "fatura_turu", "yon"])
-            col_tutar = _sutun_sec(cols, ["kdv_haric_tutar", "ara_toplam", "net_tutar", "toplam_tutar", "tutar", "genel_toplam"])
-            col_maliyet = _sutun_sec(cols, ["maliyet", "alis_maliyeti", "birim_maliyet", "smm"])
-
-            if col_tarih and col_tutar:
-                secilen = [col_tarih, col_tutar]
-                if col_tur:
-                    secilen.append(col_tur)
-                if col_maliyet:
-                    secilen.append(col_maliyet)
-                cur.execute(f"SELECT {', '.join(secilen)} FROM '{hareket_tablo}'")
-                for satir in cur.fetchall():
-                    t_obj = _tarih_coz(satir[0])
-                    if not t_obj or t_obj.year != secili_yil:
+            belge_kaynaklari = (
+                (("alis_faturalari", "stok_giris_belgeleri"), "alis"),
+                (("satis_faturalari", "stok_cikis_belgeleri"), "satis"),
+            )
+            for aday_tablolar, yon in belge_kaynaklari:
+                for aday in aday_tablolar:
+                    t_adi = tablo_map.get(aday)
+                    if not t_adi:
                         continue
-                    idx = 2
-                    tur_val = str(satir[idx]).lower() if col_tur else ""
-                    if col_tur:
-                        idx += 1
-                    maliyet_val = float(satir[idx] or 0) if col_maliyet else 0.0
-                    tutar_val = float(satir[1] or 0)
+                    cols = _tablo_kolonlari(conn, t_adi)
+                    col_tarih = _sutun_sec(cols, ("tarih", "fatura_tarihi", "islem_tarihi", "date"))
+                    col_tutar = _sutun_sec(
+                        cols,
+                        ("kdv_haric_tutar", "ara_toplam", "matrah", "genel_toplam", "toplam_tutar", "tutar"),
+                    )
+                    if not col_tutar:
+                        continue
+                    sorgu = f"SELECT * FROM [{t_adi}]"
+                    params: list[Any] = []
+                    if col_tarih:
+                        sorgu += f" WHERE substr([{col_tarih}], 1, 10) BETWEEN ? AND ?"
+                        params = [yil_bas, yil_bit]
+                    cur.execute(sorgu, params)
+                    rows = cur.fetchall()
+                    if rows:
+                        belge_okundu = True
 
-                    hedef = aylik[t_obj.month - 1]
-                    if any(k in tur_val for k in ("alis", "alış", "giris", "giriş")):
-                        hedef["alis"] += tutar_val
-                    elif any(k in tur_val for k in ("satis", "satış", "cikis", "çıkış")):
-                        hedef["satis"] += tutar_val
-                        hedef["smm"] += maliyet_val
+                    kalem_tablo = None
+                    if yon == "satis" and "stok_cikis_kalemleri" in tablo_map:
+                        kalem_tablo = tablo_map["stok_cikis_kalemleri"]
+                    elif yon == "alis" and "stok_giris_kalemleri" in tablo_map:
+                        kalem_tablo = tablo_map["stok_giris_kalemleri"]
 
-        # 2. İşletme Giderleri
-        gider_tablo = None
-        for t in tablolar:
-            tl = t.lower()
-            if "gider" in tl or "masraf" in tl:
-                gider_tablo = t
-                break
+                    belge_id_col = _sutun_sec(cols, ("id", "belge_id"))
+                    for row in rows:
+                        t_obj = _tarih_coz(row[col_tarih]) if col_tarih else None
+                        if col_tarih and (not t_obj or t_obj.year != secili_yil):
+                            continue
+                        ay_idx = (t_obj.month - 1) if t_obj else 0
+                        tutar_val = abs(_to_float(row[col_tutar]))
 
-        if gider_tablo:
-            cur.execute(f"PRAGMA table_info('{gider_tablo}')")
-            cols = [r[1] for r in cur.fetchall()]
-            col_tarih = _sutun_sec(cols, ["tarih", "gider_tarihi", "islem_tarihi", "date"])
-            col_tutar = _sutun_sec(cols, ["tutar", "miktar", "toplam", "gider_tutari"])
-            if col_tarih and col_tutar:
-                cur.execute(f"SELECT {col_tarih}, {col_tutar} FROM '{gider_tablo}'")
-                for t_str, tutar in cur.fetchall():
-                    t_obj = _tarih_coz(t_str)
-                    if t_obj and t_obj.year == secili_yil:
-                        aylik[t_obj.month - 1]["gider"] += float(tutar or 0)
+                        if yon == "alis":
+                            aylik[ay_idx]["alis"] += tutar_val
+                        else:
+                            aylik[ay_idx]["satis"] += tutar_val
+                            if kalem_tablo and belge_id_col and row[belge_id_col] is not None:
+                                k_cols = _tablo_kolonlari(conn, kalem_tablo)
+                                k_belge = _sutun_sec(k_cols, ("belge_id", "fatura_id", "cikis_id"))
+                                k_miktar = _sutun_sec(k_cols, ("miktar", "adet", "m2", "mtul"))
+                                k_stok_id = _sutun_sec(k_cols, ("stok_id",))
+                                k_stok_ad = _sutun_sec(k_cols, ("stok_adi", "urun_adi", "ad"))
+                                k_mal = _sutun_sec(k_cols, ("alis_fiyati", "birim_maliyet", "maliyet"))
+                                if k_belge and k_miktar:
+                                    cur.execute(
+                                        f"SELECT * FROM [{kalem_tablo}] WHERE [{k_belge}] = ?",
+                                        (row[belge_id_col],),
+                                    )
+                                    for k_row in cur.fetchall():
+                                        miktar_val = abs(_to_float(k_row[k_miktar]))
+                                        birim_mal = 0.0
+                                        if k_mal and _to_float(k_row[k_mal]) > 0:
+                                            birim_mal = _to_float(k_row[k_mal])
+                                        elif k_stok_id and f"id:{k_row[k_stok_id]}" in stok_maliyet_map:
+                                            birim_mal = stok_maliyet_map[f"id:{k_row[k_stok_id]}"]
+                                        elif k_stok_ad and k_row[k_stok_ad]:
+                                            birim_mal = stok_maliyet_map.get(
+                                                f"ad:{str(k_row[k_stok_ad]).strip().lower()}", 0.0
+                                            )
+                                        aylik[ay_idx]["smm"] += miktar_val * birim_mal
 
-        conn.close()
+            # 1b) Fallback: eski hareket tabloları
+            if not belge_okundu:
+                hareket_tablo = None
+                for aday in ("stok_hareketleri", "fatura_detay", "faturalar", "stok_hareket", "hareketler"):
+                    for t in tablolar:
+                        if aday in t.lower():
+                            hareket_tablo = t
+                            break
+                    if hareket_tablo:
+                        break
+
+                if hareket_tablo:
+                    cols = _tablo_kolonlari(conn, hareket_tablo)
+                    col_tarih = _sutun_sec(cols, ("tarih", "fatura_tarihi", "islem_tarihi", "date"))
+                    col_tur = _sutun_sec(cols, ("islem_turu", "tur", "tip", "fatura_turu", "yon"))
+                    col_tutar = _sutun_sec(
+                        cols,
+                        ("kdv_haric_tutar", "ara_toplam", "matrah", "tutar", "toplam_tutar", "genel_toplam"),
+                    )
+                    col_maliyet = _sutun_sec(cols, ("maliyet", "maliyet_tutari", "birim_maliyet", "alis_tutari"))
+                    col_miktar = _sutun_sec(cols, ("miktar", "adet"))
+
+                    if col_tur and col_tutar:
+                        sorgu = f"SELECT * FROM [{hareket_tablo}]"
+                        params = []
+                        if col_tarih:
+                            sorgu += f" WHERE substr([{col_tarih}], 1, 10) BETWEEN ? AND ?"
+                            params = [yil_bas, yil_bit]
+                        cur.execute(sorgu, params)
+                        for row in cur.fetchall():
+                            t_obj = _tarih_coz(row[col_tarih]) if col_tarih else None
+                            if col_tarih and (not t_obj or t_obj.year != secili_yil):
+                                continue
+                            ay_idx = (t_obj.month - 1) if t_obj else 0
+                            tur_val = str(row[col_tur] or "").lower()
+                            tutar_val = abs(_to_float(row[col_tutar]))
+
+                            if any(k in tur_val for k in ("alış", "alis", "giriş", "giris")):
+                                aylik[ay_idx]["alis"] += tutar_val
+                            elif any(k in tur_val for k in ("satış", "satis", "çıkış", "cikis")):
+                                aylik[ay_idx]["satis"] += tutar_val
+                                if col_maliyet and row[col_maliyet] is not None:
+                                    m_val = _to_float(row[col_maliyet])
+                                    if "birim" in col_maliyet.lower() and col_miktar:
+                                        m_val *= _to_float(row[col_miktar]) or 1.0
+                                    aylik[ay_idx]["smm"] += m_val
+
+            # 2. İşletme Giderleri
+            gider_tablo = None
+            for aday in ("giderler", "isletme_giderleri", "gider_kayitlari", "masraflar"):
+                if aday in tablo_map:
+                    gider_tablo = tablo_map[aday]
+                    break
+
+            if gider_tablo:
+                cols = _tablo_kolonlari(conn, gider_tablo)
+                col_tarih = _sutun_sec(cols, ("tarih", "gider_tarihi", "islem_tarihi", "date"))
+                col_tutar = _sutun_sec(cols, ("tutar", "miktar", "toplam", "gider_tutari"))
+                if col_tutar:
+                    sorgu = f"SELECT * FROM [{gider_tablo}]"
+                    params = []
+                    if col_tarih:
+                        sorgu += f" WHERE substr([{col_tarih}], 1, 10) BETWEEN ? AND ?"
+                        params = [yil_bas, yil_bit]
+                    cur.execute(sorgu, params)
+                    for row in cur.fetchall():
+                        t_obj = _tarih_coz(row[col_tarih]) if col_tarih else None
+                        if col_tarih and (not t_obj or t_obj.year != secili_yil):
+                            continue
+                        ay_idx = (t_obj.month - 1) if t_obj else 0
+                        aylik[ay_idx]["gider"] += abs(_to_float(row[col_tutar]))
     except Exception:
         pass
 
     for h in aylik:
-        if h["smm"] == 0.0 and h["satis"] > 0 and h["alis"] > 0:
-            h["smm"] = min(h["alis"], h["satis"])
         h["brut_kar"] = h["satis"] - h["smm"]
         h["net_kar"] = h["brut_kar"] - h["gider"]
 
     return aylik
 
 
-def _stil_ekle():
+def _stil_ekle() -> None:
     st.markdown(
         """
         <style>
@@ -311,15 +436,6 @@ def _stil_ekle():
             font-weight: 700;
             font-variant-numeric: tabular-nums;
         }
-        .ysr-net-satir {
-            margin-top: 0.5rem;
-            padding-top: 0.45rem;
-            border-top: 1px dashed #e2e8f0;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-size: 0.8rem;
-        }
         .ysr-tablo-sarmal {
             width: 100%;
             overflow-x: auto;
@@ -398,7 +514,6 @@ def yil_sonu_raporu_bileseni() -> None:
 
     genel_durum = "Tamamlandı" if secili_yil < bugun.year else "Devam Ediyor"
 
-    # Üst Vurgulu Yıllık Net Kâr Kartı
     st.markdown(
         f"""
         <div class="ysr-hero">

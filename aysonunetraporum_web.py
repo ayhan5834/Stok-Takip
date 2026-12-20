@@ -39,13 +39,20 @@ def _tr_tarih(tarih_degeri: str | date | datetime | None) -> str:
 
 
 def _db_bul() -> Path | None:
-    oncelikli = ["stok_takip.db", ]
+    oncelikli = ["stok_takip.db"]
     for ad in oncelikli:
         p = BASE_DIR / ad
         if p.is_file():
             return p
     db_dosyalari = sorted(BASE_DIR.glob("*.db"))
     return db_dosyalari[0] if db_dosyalari else None
+
+
+def _baglan(db_yolu: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_yolu), timeout=15, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 15000")
+    return conn
 
 
 def _gider_tablosu_hazirla(conn: sqlite3.Connection) -> str:
@@ -89,6 +96,24 @@ def _kolon_sec(kolonlar: list[str], adaylar: tuple[str, ...]) -> str | None:
     return None
 
 
+def _to_float(val: Any) -> float:
+    if val is None or val == "":
+        return 0.0
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace("₺", "").replace("TL", "").strip()
+    if not s:
+        return 0.0
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _verileri_hesapla(bas_tarih: date, bit_tarih: date) -> dict[str, Any]:
     sonuc: dict[str, Any] = {
         "toplam_alis": 0.0,
@@ -109,56 +134,136 @@ def _verileri_hesapla(bas_tarih: date, bit_tarih: date) -> dict[str, Any]:
     bit_str = bit_tarih.strftime("%Y-%m-%d")
 
     try:
-        with sqlite3.connect(str(db_yolu)) as conn:
-            conn.row_factory = sqlite3.Row
+        with _baglan(db_yolu) as conn:
             cur = conn.cursor()
             cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
             tablolar = [r[0] for r in cur.fetchall()]
+            tablo_map = {t.lower(): t for t in tablolar}
 
-            # 1) Stok / Fatura hareketlerinden alış, satış ve maliyet hesaplama
-            hareket_tablo = None
-            for aday in ("stok_hareketleri", "fatura_detay", "faturalar", "stok_hareket", "hareketler"):
-                for t in tablolar:
-                    if aday in t.lower():
-                        hareket_tablo = t
-                        break
-                if hareket_tablo:
-                    break
-
-            if hareket_tablo:
-                kols = _tablo_kolonlari(conn, hareket_tablo)
-                c_tarih = _kolon_sec(kols, ("tarih", "fatura_tarihi", "islem_tarihi", "date"))
-                c_tur = _kolon_sec(kols, ("islem_turu", "tur", "tip", "fatura_turu", "yon"))
-                c_tutar = _kolon_sec(kols, ("kdv_haric_tutar", "ara_toplam", "matrah", "tutar", "toplam_tutar", "genel_toplam"))
-                c_maliyet = _kolon_sec(kols, ("maliyet", "maliyet_tutari", "birim_maliyet", "alis_tutari"))
-                c_miktar = _kolon_sec(kols, ("miktar", "adet"))
-
-                if c_tur and c_tutar:
-                    sorgu = f"SELECT * FROM [{hareket_tablo}]"
+            # 1a) Öncelik: mevcut fatura / stok belge tabloları
+            belge_okundu = False
+            belge_kaynaklari = (
+                (("alis_faturalari", "stok_giris_belgeleri"), "alis"),
+                (("satis_faturalari", "stok_cikis_belgeleri"), "satis"),
+            )
+            for aday_tablolar, yon in belge_kaynaklari:
+                for aday in aday_tablolar:
+                    t_adi = tablo_map.get(aday)
+                    if not t_adi:
+                        continue
+                    kols = _tablo_kolonlari(conn, t_adi)
+                    c_tarih = _kolon_sec(kols, ("tarih", "fatura_tarihi", "islem_tarihi", "date"))
+                    c_tutar = _kolon_sec(
+                        kols,
+                        ("kdv_haric_tutar", "ara_toplam", "matrah", "genel_toplam", "toplam_tutar", "tutar"),
+                    )
+                    if not c_tutar:
+                        continue
+                    sorgu = f"SELECT * FROM [{t_adi}]"
                     params: list[Any] = []
                     if c_tarih:
                         sorgu += f" WHERE substr([{c_tarih}], 1, 10) BETWEEN ? AND ?"
                         params = [bas_str, bit_str]
                     cur.execute(sorgu, params)
-                    for row in cur.fetchall():
-                        tur_val = str(row[c_tur] or "").lower()
-                        try:
-                            tutar_val = float(row[c_tutar] or 0)
-                        except (TypeError, ValueError):
-                            tutar_val = 0.0
+                    rows = cur.fetchall()
+                    if rows:
+                        belge_okundu = True
+                    kalem_tablo = None
+                    if yon == "satis" and "stok_cikis_kalemleri" in tablo_map:
+                        kalem_tablo = tablo_map["stok_cikis_kalemleri"]
+                    elif yon == "alis" and "stok_giris_kalemleri" in tablo_map:
+                        kalem_tablo = tablo_map["stok_giris_kalemleri"]
 
-                        if any(k in tur_val for k in ("alış", "alis", "giriş", "giris")):
+                    stok_maliyet_map: dict[str, float] = {}
+                    if yon == "satis" and kalem_tablo and "stok_kartlari" in tablo_map:
+                        sk_tablo = tablo_map["stok_kartlari"]
+                        sk_cols = _tablo_kolonlari(conn, sk_tablo)
+                        sk_id_col = _kolon_sec(sk_cols, ("id", "stok_id"))
+                        sk_ad_col = _kolon_sec(sk_cols, ("stok_adi", "ad", "isim", "urun_adi"))
+                        sk_maliyet_col = _kolon_sec(sk_cols, ("alis_fiyati", "maliyet", "birim_maliyet"))
+                        if sk_maliyet_col:
+                            cur.execute(f"SELECT * FROM [{sk_tablo}]")
+                            for sk_row in cur.fetchall():
+                                m_fiyat = _to_float(sk_row[sk_maliyet_col])
+                                if sk_id_col and sk_row[sk_id_col] is not None:
+                                    stok_maliyet_map[f"id:{sk_row[sk_id_col]}"] = m_fiyat
+                                if sk_ad_col and sk_row[sk_ad_col]:
+                                    stok_maliyet_map[f"ad:{str(sk_row[sk_ad_col]).strip().lower()}"] = m_fiyat
+
+                    belge_id_col = _kolon_sec(kols, ("id", "belge_id"))
+                    for row in rows:
+                        tutar_val = abs(_to_float(row[c_tutar]))
+                        if yon == "alis":
                             sonuc["toplam_alis"] += tutar_val
-                        elif any(k in tur_val for k in ("satış", "satis", "çıkış", "cikis")):
+                        else:
                             sonuc["toplam_satis"] += tutar_val
-                            if c_maliyet and row[c_maliyet] is not None:
-                                try:
-                                    m_val = float(row[c_maliyet] or 0)
+                            if kalem_tablo and belge_id_col and row[belge_id_col] is not None:
+                                k_cols = _tablo_kolonlari(conn, kalem_tablo)
+                                k_belge_col = _kolon_sec(k_cols, ("belge_id", "fatura_id", "cikis_id"))
+                                k_miktar_col = _kolon_sec(k_cols, ("miktar", "adet", "m2", "mtul"))
+                                k_stok_id_col = _kolon_sec(k_cols, ("stok_id",))
+                                k_stok_ad_col = _kolon_sec(k_cols, ("stok_adi", "urun_adi", "ad"))
+                                k_maliyet_col = _kolon_sec(k_cols, ("alis_fiyati", "birim_maliyet", "maliyet"))
+                                if k_belge_col and k_miktar_col:
+                                    cur.execute(
+                                        f"SELECT * FROM [{kalem_tablo}] WHERE [{k_belge_col}] = ?",
+                                        (row[belge_id_col],),
+                                    )
+                                    for k_row in cur.fetchall():
+                                        miktar_val = abs(_to_float(k_row[k_miktar_col]))
+                                        birim_maliyet = 0.0
+                                        if k_maliyet_col and _to_float(k_row[k_maliyet_col]) > 0:
+                                            birim_maliyet = _to_float(k_row[k_maliyet_col])
+                                        elif k_stok_id_col and f"id:{k_row[k_stok_id_col]}" in stok_maliyet_map:
+                                            birim_maliyet = stok_maliyet_map[f"id:{k_row[k_stok_id_col]}"]
+                                        elif k_stok_ad_col and k_row[k_stok_ad_col]:
+                                            birim_maliyet = stok_maliyet_map.get(
+                                                f"ad:{str(k_row[k_stok_ad_col]).strip().lower()}", 0.0
+                                            )
+                                        sonuc["satilan_mal_maliyeti"] += miktar_val * birim_maliyet
+
+            # 1b) Fallback: eski hareket tabloları
+            if not belge_okundu:
+                hareket_tablo = None
+                for aday in ("stok_hareketleri", "fatura_detay", "faturalar", "stok_hareket", "hareketler"):
+                    for t in tablolar:
+                        if aday in t.lower():
+                            hareket_tablo = t
+                            break
+                    if hareket_tablo:
+                        break
+
+                if hareket_tablo:
+                    kols = _tablo_kolonlari(conn, hareket_tablo)
+                    c_tarih = _kolon_sec(kols, ("tarih", "fatura_tarihi", "islem_tarihi", "date"))
+                    c_tur = _kolon_sec(kols, ("islem_turu", "tur", "tip", "fatura_turu", "yon"))
+                    c_tutar = _kolon_sec(
+                        kols,
+                        ("kdv_haric_tutar", "ara_toplam", "matrah", "tutar", "toplam_tutar", "genel_toplam"),
+                    )
+                    c_maliyet = _kolon_sec(kols, ("maliyet", "maliyet_tutari", "birim_maliyet", "alis_tutari"))
+                    c_miktar = _kolon_sec(kols, ("miktar", "adet"))
+
+                    if c_tur and c_tutar:
+                        sorgu = f"SELECT * FROM [{hareket_tablo}]"
+                        params = []
+                        if c_tarih:
+                            sorgu += f" WHERE substr([{c_tarih}], 1, 10) BETWEEN ? AND ?"
+                            params = [bas_str, bit_str]
+                        cur.execute(sorgu, params)
+                        for row in cur.fetchall():
+                            tur_val = str(row[c_tur] or "").lower()
+                            tutar_val = abs(_to_float(row[c_tutar]))
+
+                            if any(k in tur_val for k in ("alış", "alis", "giriş", "giris")):
+                                sonuc["toplam_alis"] += tutar_val
+                            elif any(k in tur_val for k in ("satış", "satis", "çıkış", "cikis")):
+                                sonuc["toplam_satis"] += tutar_val
+                                if c_maliyet and row[c_maliyet] is not None:
+                                    m_val = _to_float(row[c_maliyet])
                                     if "birim" in c_maliyet.lower() and c_miktar:
-                                        m_val *= float(row[c_miktar] or 1)
+                                        m_val *= _to_float(row[c_miktar]) or 1.0
                                     sonuc["satilan_mal_maliyeti"] += m_val
-                                except (TypeError, ValueError):
-                                    pass
 
             # 2) İşletme giderlerini çekme
             gider_tablo = _gider_tablosu_hazirla(conn)
@@ -176,10 +281,7 @@ def _verileri_hesapla(bas_tarih: date, bit_tarih: date) -> dict[str, Any]:
                     g_params = [bas_str, bit_str]
                 cur.execute(g_sorgu, g_params)
                 for grow in cur.fetchall():
-                    try:
-                        gt = float(grow[gc_tutar] or 0)
-                    except (TypeError, ValueError):
-                        gt = 0.0
+                    gt = abs(_to_float(grow[gc_tutar]))
                     sonuc["toplam_gider"] += gt
                     sonuc["gider_listesi"].append(
                         {
@@ -195,6 +297,11 @@ def _verileri_hesapla(bas_tarih: date, bit_tarih: date) -> dict[str, Any]:
 
     sonuc["brut_kar"] = sonuc["toplam_satis"] - sonuc["satilan_mal_maliyeti"]
     sonuc["net_kar"] = sonuc["brut_kar"] - sonuc["toplam_gider"]
+    sonuc["kar_marji"] = (
+        (sonuc["brut_kar"] / sonuc["toplam_satis"]) * 100.0
+        if sonuc["toplam_satis"] > 0
+        else 0.0
+    )
     return sonuc
 
 
@@ -203,7 +310,7 @@ def _gider_ekle(tarih_val: date, kategori: str, aciklama: str, tutar: float) -> 
     if db_yolu is None:
         db_yolu = BASE_DIR / "stok_takip.db"
     try:
-        with sqlite3.connect(str(db_yolu)) as conn:
+        with _baglan(db_yolu) as conn:
             gider_tablo = _gider_tablosu_hazirla(conn)
             kols = _tablo_kolonlari(conn, gider_tablo)
             c_tarih = _kolon_sec(kols, ("tarih", "islem_tarihi")) or "tarih"
@@ -230,17 +337,31 @@ def _gider_ekle(tarih_val: date, kategori: str, aciklama: str, tutar: float) -> 
         return False
 
 
+def _gider_sil(gider_id: int) -> bool:
+    db_yolu = _db_bul()
+    if db_yolu is None:
+        return False
+    try:
+        with _baglan(db_yolu) as conn:
+            gider_tablo = _gider_tablosu_hazirla(conn)
+            conn.execute(f"DELETE FROM [{gider_tablo}] WHERE id = ?", (int(gider_id),))
+            conn.commit()
+            return True
+    except Exception as exc:
+        st.error(f"Gider silinemedi: {exc}")
+        return False
+
+
 def _stil_uygula() -> None:
     st.markdown(
         """
         <style>
-        /* Mobil ekranda tarih ve butonları yan yana tut */
-        div[data-testid="stHorizontalBlock"] {
+        .asr-wrap div[data-testid="stHorizontalBlock"] {
             display: grid !important;
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
             gap: 0.5rem !important;
         }
-        div[data-testid="stHorizontalBlock"] > div {
+        .asr-wrap div[data-testid="stHorizontalBlock"] > div {
             width: 100% !important;
             min-width: 0 !important;
         }
@@ -359,8 +480,10 @@ def _stil_uygula() -> None:
 def gider_yonetimi_bileseni() -> None:
     """Ana menüden doğrudan Gider Yönetimi açıldığında çalışır."""
     _stil_uygula()
+    st.markdown("<div class='asr-wrap'>", unsafe_allow_html=True)
     st.markdown("### 💸 İşletme Gider Yönetimi")
     _gider_formu_ve_listesi(varsayilan_acik=True)
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
 def _gider_formu_ve_listesi(varsayilan_acik: bool = False, gider_listesi: list[dict[str, Any]] | None = None) -> None:
@@ -384,26 +507,36 @@ def _gider_formu_ve_listesi(varsayilan_acik: bool = False, gider_listesi: list[d
                 st.rerun()
 
     if gider_listesi:
-        st.markdown(f"<div style='font-size:0.78rem; font-weight:800; color:#475569; margin:0.4rem 0;'>Dönem Gider Kalemleri ({len(gider_listesi)} Kayıt)</div>", unsafe_allow_html=True)
-        for item in gider_listesi:
+        st.markdown(
+            f"<div style='font-size:0.78rem; font-weight:800; color:#475569; margin:0.4rem 0;'>Dönem Gider Kalemleri ({len(gider_listesi)} Kayıt)</div>",
+            unsafe_allow_html=True,
+        )
+        for idx, item in enumerate(gider_listesi):
             acik = f" • {html.escape(item['aciklama'])}" if item.get("aciklama") else ""
-            st.markdown(
-                f"""
-                <div class="asr-gider-kart">
-                    <div>
-                        <div class="asr-gider-baslik">{html.escape(item['kategori'])}</div>
-                        <div class="asr-gider-alt">{html.escape(item['tarih'])}{acik}</div>
+            col_k, col_s = st.columns([0.84, 0.16])
+            with col_k:
+                st.markdown(
+                    f"""
+                    <div class="asr-gider-kart">
+                        <div>
+                            <div class="asr-gider-baslik">{html.escape(item['kategori'])}</div>
+                            <div class="asr-gider-alt">{html.escape(item['tarih'])}{acik}</div>
+                        </div>
+                        <div class="asr-gider-tutar">-{_tr_sayi(item['tutar'])} ₺</div>
                     </div>
-                    <div class="asr-gider-tutar">-{_tr_sayi(item['tutar'])} ₺</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                    """,
+                    unsafe_allow_html=True,
+                )
+            with col_s:
+                if item.get("id") is not None and st.button("🗑️", key=f"asr_gider_sil_{item['id']}_{idx}", use_container_width=True):
+                    if _gider_sil(int(item["id"])):
+                        st.rerun()
 
 
 def ay_sonu_raporu_bileseni() -> None:
     """Ay Sonu İşletme Kâr / Zarar Raporu ana bileşeni."""
     _stil_uygula()
+    st.markdown("<div class='asr-wrap'>", unsafe_allow_html=True)
 
     bugun = date.today()
     ay_basi = bugun.replace(day=1)
@@ -413,7 +546,6 @@ def ay_sonu_raporu_bileseni() -> None:
         unsafe_allow_html=True,
     )
 
-    # Başlangıç & Bitiş Tarihi Yan Yana
     col1, col2 = st.columns(2)
     with col1:
         bas_tarih = st.date_input("Başlangıç Tarihi", value=ay_basi, format="DD.MM.YYYY", key="asr_bas_tarih")
@@ -422,11 +554,13 @@ def ay_sonu_raporu_bileseni() -> None:
 
     if bas_tarih > bit_tarih:
         st.error("Başlangıç tarihi bitiş tarihinden büyük olamaz.")
+        st.markdown("</div>", unsafe_allow_html=True)
         return
 
     btn_col1, btn_col2 = st.columns(2)
     with btn_col1:
-        st.button("🔄 Raporla", type="primary", key="asr_raporla_btn", use_container_width=True)
+        if st.button("🔄 Raporla", type="primary", key="asr_raporla_btn", use_container_width=True):
+            st.rerun()
     with btn_col2:
         gider_goster = st.toggle("💸 Gider Yönetimi", value=False, key="asr_gider_toggle")
 
@@ -453,7 +587,6 @@ def ay_sonu_raporu_bileseni() -> None:
 
     brut_renk = "#0d9488" if brut_kar >= 0 else "#e11d48"
 
-    # Üst Hero Kart: İşletme Net Kârı
     st.markdown(
         f"""
         <div class="asr-hero">
@@ -493,8 +626,9 @@ def ay_sonu_raporu_bileseni() -> None:
         </div>
 
         <div class="asr-bilgi-not">
-            <strong>Hesaplama Formülü:</strong> KDV hariç net satış − satılan malın maliyeti − seçilen dönemde kaydedilmiş işletme giderleri. Stok maliyeti hareketli ağırlıklı ortalama yöntemiyledir.
+            <strong>Hesaplama Formülü:</strong> KDV hariç net satış − satılan malın maliyeti − seçilen dönemde kaydedilmiş işletme giderleri. Fatura/stok belge tabloları varsa önce onlar okunur.
         </div>
         """,
         unsafe_allow_html=True,
     )
+    st.markdown("</div>", unsafe_allow_html=True)

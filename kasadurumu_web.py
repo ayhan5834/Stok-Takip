@@ -1,9 +1,9 @@
 import sqlite3
 import datetime
 import streamlit as st
-import pandas as pd
+from pathlib import Path
 
-DB_PATH = "stok_takip.db"
+DB_PATH = str(Path(__file__).resolve().parent / "stok_takip.db")
 
 
 def get_connection():
@@ -62,11 +62,6 @@ def init_db():
             WHERE odeme_kanali IS NULL OR odeme_kanali = ''
         """)
 
-    cur.execute("""
-        UPDATE kasa_hareketleri
-        SET odeme_kanali = 'Nakit Kasa'
-        WHERE odeme_kanali IS NULL OR odeme_kanali = ''
-    """)
 
     conn.commit()
     conn.close()
@@ -112,7 +107,7 @@ def _kanal_normalize(kanal_raw):
 
 
 def _islem_yonu_normalize(tur_raw):
-    t = str(tur_raw or "").strip().lower()
+    t = str(tur_raw or "").strip().replace("İ", "i").replace("I", "ı").lower()
     if "çıkış" in t or "cikis" in t or "ödeme" in t or "odeme" in t or "gider" in t:
         return "Çıkış"
     return "Giriş"
@@ -155,22 +150,22 @@ def _kasa_hareketlerini_getir():
             "tarih_iso": _tarih_normalize_iso(row.get("tarih")),
             "tarih_goster": _tarih_gosterim(row.get("tarih")),
             "yon": _islem_yonu_normalize(row.get("islem_turu")),
-            "kanal": _kanal_normalize(row.get("odeme_kanali")),
+            "kanal": _kanal_normalize(row.get("kanal") or row.get("odeme_kanali") or row.get("odeme_yontemi")),
             "tutar": float(row.get("tutar") or 0.0),
-            "ilgili": row.get("ilgili_kisi") or "-",
+            "ilgili": row.get("ilgili_kisi") or row.get("cari_unvan") or "-",
             "aciklama": row.get("aciklama") or "",
-            "belge_no": row.get("belge_no") or "",
+            "belge_no": row.get("referans_no") or row.get("belge_no") or "",
         })
 
     # Tahsilat tablosu varsa ve kasa_hareketleri içine yazılmamış kayıtlar varsa dahil et
     cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='tahsilatlar'")
     if cur.fetchone():
-        mevcut_belgeler = {h["belge_no"] for h in hareketler if h["belge_no"]}
+        mevcut_belgeler = {str(h["belge_no"]).strip().upper() for h in hareketler if h["belge_no"]}
         cur.execute("SELECT * FROM tahsilatlar ORDER BY id DESC")
         for r in cur.fetchall():
             row = dict(r)
             bno = row.get("makbuz_no") or row.get("belge_no") or f"THS-{row.get('id')}"
-            if bno not in mevcut_belgeler:
+            if str(bno).strip().upper() not in mevcut_belgeler:
                 hareketler.append({
                     "kaynak": "tahsilat",
                     "id": row.get("id"),
@@ -187,12 +182,12 @@ def _kasa_hareketlerini_getir():
     # Ödeme tablosu varsa ve kasa_hareketleri içine yazılmamış kayıtlar varsa dahil et
     cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='odemeler'")
     if cur.fetchone():
-        mevcut_belgeler = {h["belge_no"] for h in hareketler if h["belge_no"]}
+        mevcut_belgeler = {str(h["belge_no"]).strip().upper() for h in hareketler if h["belge_no"]}
         cur.execute("SELECT * FROM odemeler ORDER BY id DESC")
         for r in cur.fetchall():
             row = dict(r)
             bno = row.get("makbuz_no") or row.get("belge_no") or f"ODM-{row.get('id')}"
-            if bno not in mevcut_belgeler:
+            if str(bno).strip().upper() not in mevcut_belgeler:
                 hareketler.append({
                     "kaynak": "odeme",
                     "id": row.get("id"),
@@ -489,7 +484,7 @@ def kasa_durumu_bileseni():
                         f'</div>'
                     )
                     st.markdown(kart_html, unsafe_allow_html=True)
-                    if item["kaynak"] == "kasa" and item["id"] is not None:
+                    if item["kaynak"] == "kasa" and item["id"] is not None and not (str(item.get("belge_no") or "").startswith(("ODM-", "THS-"))):
                         if st.button("Sil", key=f"kasa_sil_{item['id']}", use_container_width=True):
                             conn = get_connection()
                             cur = conn.cursor()

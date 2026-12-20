@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import base64
 import sqlite3
 from datetime import date, datetime
 import streamlit as st
@@ -53,6 +54,25 @@ def ensure_columns(cur, table_name, expected_cols):
     for col_name, col_def in expected_cols.items():
         if col_name not in existing:
             cur.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
+
+
+def _cari_alanlarini_uyumla(conn):
+    """Mevcut cari verilerine dokunmadan eksik alanlari ekler ve bos karsiliklarini doldurur."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cariler'").fetchone():
+        return
+    alanlar = {r[1] for r in conn.execute('PRAGMA table_info("cariler")')}
+    for ad, tip in (("unvan", "TEXT"), ("ticari_unvan", "TEXT"),
+                    ("grup", "TEXT"), ("grubu", "TEXT"), ("bakiye", "REAL DEFAULT 0.0")):
+        if ad not in alanlar:
+            conn.execute(f'ALTER TABLE "cariler" ADD COLUMN "{ad}" {tip}')
+    # Iki ayni anlami tasiyan sutundan bos olana digerini kopyala.
+    conn.execute("""UPDATE cariler SET
+        unvan = CASE WHEN TRIM(COALESCE(unvan,'')) = '' THEN ticari_unvan ELSE unvan END,
+        ticari_unvan = CASE WHEN TRIM(COALESCE(ticari_unvan,'')) = '' THEN unvan ELSE ticari_unvan END,
+        grup = CASE WHEN TRIM(COALESCE(grup,'')) = '' THEN grubu ELSE grup END,
+        grubu = CASE WHEN TRIM(COALESCE(grubu,'')) = '' THEN grup ELSE grubu END
+        WHERE TRIM(COALESCE(unvan,'')) = '' OR TRIM(COALESCE(ticari_unvan,'')) = ''
+           OR TRIM(COALESCE(grup,'')) = '' OR TRIM(COALESCE(grubu,'')) = ''""")
 
 
 def init_db():
@@ -183,6 +203,7 @@ def init_db():
         },
     )
 
+    _cari_alanlarini_uyumla(conn)
     conn.commit()
     conn.close()
 
@@ -244,9 +265,6 @@ def _tarih_tr(iso_str):
         return str(iso_str)
 
 
-import json
-
-
 def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None):
     cari_list_js = json.dumps(
         cari_onerileri if isinstance(cari_onerileri, list) else [],
@@ -263,6 +281,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
         (() => {{
             const doc = window.parent.document;
             const win = doc.defaultView || window.parent;
+            const targetWin = window.parent || win;
             const dbCariler = {cari_list_js};
             const dbStoklar = {stok_list_js};
 
@@ -271,6 +290,11 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
             let gizliDosya = null;
             let gizliCanvas = null;
             let analizDevamEdiyor = false;
+            let uygulamaKilidi = false;
+
+            if (!targetWin.__qrSonAyiklananVeri) {{
+                targetWin.__qrSonAyiklananVeri = null;
+            }}
 
             function normalize(str) {{
                 return String(str || "")
@@ -294,35 +318,65 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                     .trim();
             }}
 
-            function durumBildir(mesaj, renk = "#0f766e") {{
-                let rozet = doc.getElementById("qr-anlik-bildirim");
-                if (!rozet) {{
-                    rozet = doc.createElement("div");
-                    rozet.id = "qr-anlik-bildirim";
-                    rozet.style.cssText = `
-                        position:fixed;
-                        top:12px;
-                        left:50%;
-                        transform:translateX(-50%);
-                        z-index:9999999;
-                        padding:10px 16px;
-                        border-radius:10px;
-                        color:white;
-                        font-size:13px;
-                        font-weight:700;
-                        box-shadow:0 5px 20px rgba(0,0,0,.25);
-                        max-width:92vw;
-                        text-align:center;
-                    `;
-                    doc.body.appendChild(rozet);
+            function rozetiAnindaGizle() {{
+                const pWin = window.parent || window;
+                if (pWin.__qrRozetTimer) {{
+                    pWin.clearTimeout(pWin.__qrRozetTimer);
+                    pWin.__qrRozetTimer = null;
                 }}
+                if (targetWin.__qrRozetTimer) {{
+                    targetWin.clearTimeout(targetWin.__qrRozetTimer);
+                    targetWin.__qrRozetTimer = null;
+                }}
+                pWin.__qrRozetBitis = 0;
+                pWin.document.querySelectorAll("#qr-anlik-bildirim").forEach(el => {{
+                    el.remove();
+                }});
+            }}
+
+            function durumBildir(mesaj, renk = "#0f766e", sureMs = 4000) {{
+                const pWin = window.parent || window;
+                const pDoc = pWin.document;
+
+                rozetiAnindaGizle();
+
+                const rozet = pDoc.createElement("div");
+                rozet.id = "qr-anlik-bildirim";
+                rozet.title = "Kapatmak için tıklayın";
+                rozet.style.position = "fixed";
+                rozet.style.top = "12px";
+                rozet.style.left = "50%";
+                rozet.style.transform = "translateX(-50%)";
+                rozet.style.zIndex = "9999999";
+                rozet.style.padding = "10px 16px";
+                rozet.style.borderRadius = "10px";
+                rozet.style.color = "white";
+                rozet.style.fontSize = "13px";
+                rozet.style.fontWeight = "700";
+                rozet.style.boxShadow = "0 5px 20px rgba(0,0,0,.25)";
+                rozet.style.maxWidth = "92vw";
+                rozet.style.textAlign = "center";
+                rozet.style.cursor = "pointer";
                 rozet.style.background = renk;
-                rozet.textContent = mesaj;
                 rozet.style.display = "block";
-                clearTimeout(rozet._timer);
-                rozet._timer = win.setTimeout(() => {{
-                    rozet.style.display = "none";
-                }}, 6000);
+                rozet.textContent = mesaj;
+
+                rozet.addEventListener("click", rozetiAnindaGizle);
+                pDoc.body.appendChild(rozet);
+
+                pWin.__qrRozetBitis = Date.now() + sureMs;
+                pWin.__qrRozetTimer = pWin.setTimeout(() => {{
+                    rozetiAnindaGizle();
+                }}, sureMs);
+
+                if (!pWin.__qrRozetVisBagli) {{
+                    pWin.__qrRozetVisBagli = true;
+                    pDoc.addEventListener("visibilitychange", () => {{
+                        if (pWin.__qrRozetBitis && Date.now() >= pWin.__qrRozetBitis) {{
+                            rozetiAnindaGizle();
+                        }}
+                    }});
+                }}
             }}
 
             function trBaslik(str) {{
@@ -426,32 +480,35 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                 const proto = inputWindow.HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
 
-                if (setter) {{
-                    setter.call(input, metin);
-                }} else {{
-                    input.value = metin;
-                }}
+                const uygula = () => {{
+                    const onceki = input.value;
+                    if (setter) {{
+                        setter.call(input, metin);
+                    }} else {{
+                        input.value = metin;
+                    }}
+                    if (input._valueTracker) {{
+                        input._valueTracker.setValue(onceki);
+                    }}
+                    input.dispatchEvent(new inputWindow.Event("input", {{ bubbles: true }}));
+                    input.dispatchEvent(new inputWindow.Event("change", {{ bubbles: true }}));
 
-                if (input._valueTracker) {{
-                    input._valueTracker.setValue("");
-                }}
+                    win.setTimeout(() => {{
+                        try {{ input.blur(); }} catch (_) {{}}
+                    }}, 120);
+                }};
 
-                input.dispatchEvent(new inputWindow.Event("input", {{ bubbles: true }}));
-                input.dispatchEvent(new inputWindow.Event("change", {{ bubbles: true }}));
+                try {{ input.focus(); }} catch (_) {{}}
+                uygula();
 
                 win.setTimeout(() => {{
                     if (input.value !== metin && !input.value.includes(metin.split(",")[0])) {{
-                        if (setter) {{
-                            setter.call(input, metin);
-                        }} else {{
-                            input.value = metin;
-                        }}
-                        if (input._valueTracker) {{
-                            input._valueTracker.setValue("");
-                        }}
-                        input.dispatchEvent(new inputWindow.Event("input", {{ bubbles: true }}));
-                        input.dispatchEvent(new inputWindow.Event("change", {{ bubbles: true }}));
+                        uygula();
                     }}
+                    try {{
+                        input.dispatchEvent(new inputWindow.FocusEvent("blur", {{ bubbles: true }}));
+                        input.blur();
+                    }} catch (_) {{}}
                 }}, 220);
 
                 return true;
@@ -499,7 +556,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                 }});
 
                 [120, 280, 500].forEach(gecikme => {{
-                    win.setTimeout(() => {{
+                    setTimeout(() => {{
                         if (normalize(hedefSel.textContent).includes(normalize(birimAdi))) return;
                         const secenekler = doc.querySelectorAll('[role="option"], li[role="option"], [data-baseweb="menu"] li');
                         secenekler.forEach(opt => {{
@@ -514,6 +571,96 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                     }}, gecikme);
                 }});
                 return true;
+            }}
+
+            function ocrVerisiniPythonaGonder(veri) {{
+                try {{
+                    const paket = {{
+                        tarih: veri.tarih || "",
+                        belgeNo: veri.belgeNo || "",
+                        cari: veri.cari || "",
+                        urun: veri.urun || "",
+                        miktar: veri.miktar || "",
+                        birim: veri.birim || "",
+                        fiyat: veri.fiyat || "",
+                        kdv: veri.kdv || "",
+                        ts: Date.now()
+                    }};
+                    const jsonStr = JSON.stringify(paket);
+                    const bytes = new TextEncoder().encode(jsonStr);
+                    let bin = "";
+                    bytes.forEach(b => {{ bin += String.fromCharCode(b); }});
+                    const b64 = win.btoa(bin).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+
+                    const url = new win.URL(win.location.href);
+                    url.searchParams.set("ocr", b64);
+                    win.history.replaceState({{}}, "", url.toString());
+                    win.dispatchEvent(new win.PopStateEvent("popstate"));
+                }} catch (err) {{
+                    console.warn("OCR Python köprüsü hatası:", err);
+                }}
+            }}
+
+            function ayiklananVeriyiKutuLaraUygula(veri, gosterBildirim = false) {{
+                if (!veri || uygulamaKilidi) return false;
+                uygulamaKilidi = true;
+
+                let yazildi = false;
+                const ozet = [];
+
+                try {{
+                    const harita = [
+                        ["İşlem Tarihi", veri.tarih, "Tarih"],
+                        ["Fiş / Fatura No", veri.belgeNo, "No"],
+                        ["Tedarikçi / Cari", veri.cari, "Cari"],
+                        ["Ürün Adı", veri.urun, "Ürün"],
+                        ["Miktar", veri.miktar, "Miktar"],
+                        ["Alış Fiyat", veri.fiyat, "Fiyat"],
+                        ["KDV", veri.kdv, "KDV"],
+                    ];
+
+                    harita.forEach(([etiket, deger, kisaAd]) => {{
+                        if (!deger) return;
+                        const inp = etiketliKutuBul(etiket);
+                        if (!inp) {{
+                            if (gosterBildirim) ozet.push(kisaAd + ":KUTU_YOK");
+                            return;
+                        }}
+                        const sifirlandi =
+                            !inp.value ||
+                            inp.value.trim() === "" ||
+                            inp.value.trim() === "0,00" ||
+                            inp.value.trim() === "0";
+                        if (sifirlandi || inp.value.trim() !== String(deger).trim()) {{
+                            if (nativeDegerYaz(inp, deger)) {{
+                                yazildi = true;
+                                ozet.push(kisaAd + ":" + deger);
+                            }}
+                        }}
+                    }});
+
+                    if (veri.birim) {{
+                        if (birimSeciminiGuncelle(veri.birim)) {{
+                            yazildi = true;
+                            ozet.push("Birim:" + veri.birim);
+                        }}
+                    }}
+
+                    if (gosterBildirim && ozet.length) {{
+                        console.log("Aktarım özeti:", ozet);
+                        durumBildir("Aktarıldı -> " + ozet.join(" | "), "#0f766e", 4000);
+                    }}
+
+                    if (gosterBildirim && yazildi) {{
+                        ocrVerisiniPythonaGonder(veri);
+                    }}
+                }} finally {{
+                    setTimeout(() => {{
+                        uygulamaKilidi = false;
+                    }}, 80);
+                }}
+
+                return yazildi;
             }}
 
             function kutuphaneYukle(url, globalAd) {{
@@ -544,7 +691,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
                     script.addEventListener("load", bitir, {{ once: true }});
                     script.addEventListener("error", bitir, {{ once: true }});
-                    win.setTimeout(bitir, 25000);
+                    setTimeout(bitir, 25000);
                 }});
             }}
 
@@ -556,167 +703,156 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
             }}
 
             function sayiTemizleVeYuvarla(hamSayi) {{
-                const str = String(hamSayi || "").trim();
-                if (!str) return "";
-                const temiz = str.replace(/\\s*TL$/i, "").trim();
-                if (/,\\d{{3,}}$/.test(temiz)) {{
-                    const parcalar = temiz.split(",");
-                    const tam = parcalar[0];
-                    const ondalik = Number("0." + parcalar[1]);
-                    if (!Number.isNaN(ondalik)) {{
-                        const yuvarlanmis = (ondalik * 100).toFixed(0).padStart(2, "0");
-                        if (yuvarlanmis === "100") {{
-                            const safTam = Number(tam.replace(/\\./g, "")) + 1;
-                            return String(safTam).replace(/\\B(?=(\\d{{3}})+(?!\\d))/g, ".") + ",00";
-                        }}
-                        return tam + "," + yuvarlanmis;
-                    }}
-                    return temiz.replace(/(,\\d{{2}})\\d+$/, "$1");
+                let v = String(hamSayi || "").replace(/\\s*TL$/i, "").trim();
+                if (!v) return "";
+                if (/^\\d{{1,3}}(?:\\.\\d{{3}})+\\.\\d{{3,4}}$/.test(v)) {{
+                    const son = v.lastIndexOf(".");
+                    v = v.slice(0, son) + "," + v.slice(son + 1);
                 }}
-                if (/^\\d{{1,3}}(\\.\\d{{3}})+$/.test(temiz)) {{
-                    return temiz + ",00";
+                if (!/^\\d[\\d.,]*$/.test(v)) return "";
+                const sonVirgul = v.lastIndexOf(",");
+                let tam = "", kurus = "";
+                if (sonVirgul >= 0) {{
+                    tam = v.slice(0, sonVirgul).replace(/\\D/g, "");
+                    kurus = v.slice(sonVirgul + 1).replace(/\\D/g, "");
+                }} else if (/^\\d+\\.\\d{{1,2}}$/.test(v)) {{
+                    const parcalar = v.split(".");
+                    tam = parcalar[0];
+                    kurus = parcalar[1];
+                }} else {{
+                    tam = v.replace(/\\D/g, "");
                 }}
-                if (/^\\d+$/.test(temiz)) {{
-                    return temiz.replace(/\\B(?=(\\d{{3}})+(?!\\d))/g, ".") + ",00";
-                }}
-                return temiz;
+                if (!tam) return "";
+                const yuz = Number(tam) + (kurus ? Number("0." + kurus) : 0);
+                if (!Number.isFinite(yuz)) return "";
+                const yuvarlanmis = Math.round((yuz + Number.EPSILON) * 100) / 100;
+                return yuvarlanmis.toLocaleString("tr-TR", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
             }}
 
-            function unvanSatiriniTemizle(satir) {{
-                const sabitKisa = new Set(["ve", "diş", "dış", "ltd", "şti", "sti", "a.ş"]);
-                const unvanKokuRegex = /(mermer|granit|inşaat|insaat|ticaret|ltd|limited|l[ıi]m[ıi]ted|şirketi|sirketi|şti|sti|a\\.ş|sanayi|madencilik|taş|tas|kuzeyler)/i;
-                const kelimeler = String(satir || "")
-                    .split(/\\s+/)
-                    .map(k => k.trim())
-                    .filter(Boolean);
-
-                const temizKelimeler = [];
-                kelimeler.forEach((k, idx) => {{
-                    const saf = k.replace(/[^A-Za-zÇĞİÖŞÜIıçğıöşü.]/g, "");
-                    if (!saf) return;
-                    const low = saf.toLocaleLowerCase("tr-TR");
-                    if (sabitKisa.has(low)) {{
-                        temizKelimeler.push(saf);
-                        return;
-                    }}
-                    if (temizKelimeler.length === 0 && saf.length <= 3 && idx < kelimeler.length - 1) {{
-                        return;
-                    }}
-                    const unsuzKume = /[bcçdfghjklmnpqrstvwxyz]{{4,}}|[qwx]/i.test(low);
-                    if (temizKelimeler.length === 0 && !unvanKokuRegex.test(low) && (unsuzKume || saf.length >= 8) && idx < kelimeler.length - 1) {{
-                        return;
-                    }}
-                    if (saf.length >= 4) {{
-                        temizKelimeler.push(saf);
-                    }}
-                }});
-
-                return temizKelimeler.join(" ").trim();
-            }}
-
-            function resimMetnindenAlanlariAyikla(hamMetin) {{
+            function resimMetnindenAlanlariAyikla(hamMetin, firmaOcrMetni = "") {{
                 const metin = String(hamMetin || "").trim();
                 if (!metin) return false;
 
-                const belgeInp = etiketliKutuBul("Fiş / Fatura No");
-                const cariInp = etiketliKutuBul("Tedarikçi / Cari");
-                const urunInp = etiketliKutuBul("Ürün Adı");
-                const miktarInp = etiketliKutuBul("Miktar");
-                const fiyatInp = etiketliKutuBul("Alış Fiyat");
-                const kdvInp = etiketliKutuBul("KDV");
-
-                let yazildi = false;
-                const ozet = [];
-
-                function yaz(input, deger, etiket) {{
-                    if (!input) {{
-                        ozet.push(etiket + ":KUTU_YOK");
-                        return;
-                    }}
-                    if (deger === undefined || deger === null) return;
-                    const val = String(deger).trim();
-                    if (!val) return;
-                    if (nativeDegerYaz(input, val)) {{
-                        yazildi = true;
-                        ozet.push(etiket + ":" + val);
-                    }}
-                }}
+                const veri = {{
+                    tarih: "",
+                    belgeNo: "",
+                    cari: "",
+                    urun: "",
+                    miktar: "",
+                    birim: "",
+                    fiyat: "",
+                    kdv: "",
+                }};
 
                 const satirlar = metin
                     .split(/\\r?\\n/)
                     .map(s => s.replace(/\\s+/g, " ").trim())
                     .filter(Boolean);
 
-                // 1) Fatura No
+                const etiketliTarih = metin.match(
+                    /(?:Fatura\\s*Tarihi|Düzenleme\\s*Tarihi|Duzenleme\\s*Tarihi|Belge\\s*Tarihi|Tarih)\\s*[:\\-]?\\s*(\\d{{2}}[./-]\\d{{2}}[./-]\\d{{4}}|\\d{{4}}[./-]\\d{{2}}[./-]\\d{{2}})/i
+                );
+                const hamTarih = etiketliTarih
+                    ? etiketliTarih[1]
+                    : (metin.match(/\\b(\\d{{2}}[./-]\\d{{2}}[./-]\\d{{4}})\\b/) || [])[1] || "";
+
+                if (hamTarih) {{
+                    const temizAyirac = hamTarih.replace(/[/-]/g, ".");
+                    const parcalar = temizAyirac.split(".");
+                    if (parcalar.length === 3) {{
+                        if (parcalar[0].length === 4) {{
+                            veri.tarih = `${{parcalar[2].padStart(2, "0")}}.${{parcalar[1].padStart(2, "0")}}.${{parcalar[0]}}`;
+                        }} else {{
+                            veri.tarih = `${{parcalar[0].padStart(2, "0")}}.${{parcalar[1].padStart(2, "0")}}.${{parcalar[2]}}`;
+                        }}
+                    }}
+                }}
+
                 const noMatch =
                     metin.match(/\\b([A-Z]{{2,5}}\\d{{10,22}})\\b/) ||
                     metin.match(/(?:Fatura\\s*Numaras[ıi]|Fatura\\s*No|Belge\\s*No|Fiş\\s*No|Fis\\s*No)\\s*[:\\-]?\\s*([A-Z0-9\\-_]{{6,30}})/i);
                 if (noMatch) {{
-                    yaz(belgeInp, noMatch[1].toUpperCase(), "No");
+                    veri.belgeNo = noMatch[1].toUpperCase();
                 }}
 
-                // 2) Tedarikçi / Satıcı Firma
-                const sayinIdx = satirlar.findIndex(s => /^say[ıi]n\\b/i.test(s));
-                const ustBolge = sayinIdx > 0 ? satirlar.slice(0, sayinIdx) : satirlar.slice(0, 18);
-                const unvanRegex = /(mermer|granit|inşaat|insaat|ticaret|ltd|limited|l[ıi]m[ıi]ted|şirketi|sirketi|şti|sti|a\\.ş|sanayi|madencilik|taş|tas)/i;
-                const copKelimeRegex = /\\b(soru|sohbet|deploy|sayın|sayin|vergi|no|ticaret\\s*sicil|telefon|tel|e-posta|e-arşiv|e-arsiv)\\b/gi;
+                const firmaSatirlari = String(firmaOcrMetni || "").trim()
+                    ? String(firmaOcrMetni).split(/\\r?\\n/)
+                        .map(s => s.replace(/\\s+/g, " ").trim()).filter(Boolean)
+                    : satirlar;
+                const sayinIdx = firmaSatirlari.findIndex(s => /^say[ıi]n\\b/i.test(s));
+                const ustBolge = sayinIdx > 0 ? firmaSatirlari.slice(0, sayinIdx) : firmaSatirlari.slice(0, 28);
 
-                const seciliSatirlar = [];
-                ustBolge.forEach((s, i) => {{
-                    const arindirilmis = s
-                        .replace(copKelimeRegex, " ")
-                        .replace(/\\s+/g, " ")
-                        .trim();
+                const sirketKelimesi = /(?:^|\\s)(?:ticaret|inşaat|insaat|sanayi|limited|ltd\\.?|anonim|şirketi|sirketi|şti\\.?|sti\\.?|a\\.?ş\\.?)\\b/i;
+                const unvanSonu = /(?:şirketi|sirketi|şti\\.?|sti\\.?|a\\.?ş\\.?)\\s*$/i;
+                const engelliAlan = /(?:@|www\\.|https?:|e[- ]?arşiv|e[- ]?arsiv|e[- ]?fatura|fatura\\s*(?:no|numara|tarih)|irsaliye|say[ıi]n|telefon|e[- ]?posta|vergi|sicil|\\b(?:tel|fax|gsm)\\b|\\b(?:mahallesi|mahalle|mah\\.|sokak|sok\\.|cadde|cad\\.|adres|türkiye)\\b)/i;
 
-                    if (!arindirilmis || arindirilmis.includes("@") || arindirilmis.includes("%") || /[|<>{{\\[\\]=~^*]/.test(arindirilmis)) {{
-                        return;
+                function firmaAnahtarMetni(s) {{
+                    return String(s || "").replace(/İ/g, "i").replace(/I/g, "i").replace(/ı/g, "i");
+                }}
+
+                function unvanSatiriUygunMu(s) {{
+                    const t = String(s || "").trim();
+                    if (t.length < 3 || engelliAlan.test(firmaAnahtarMetni(t))) return false;
+                    if (/\\d{{2}}[./-]\\d{{2}}[./-]\\d{{4}}/.test(t)) return false;
+                    if (/^\\s*[\\d() +./-]+\\s*$/.test(t)) return false;
+                    if (!/[A-Za-zÇĞİÖŞÜçğıöşü]{{3}}/.test(t)) return false;
+                    return true;
+                }}
+
+                const firmaAdaylari = [];
+                for (let i = 0; i < ustBolge.length; i++) {{
+                    const satir = ustBolge[i];
+                    if (!unvanSatiriUygunMu(satir) || !sirketKelimesi.test(firmaAnahtarMetni(satir))) continue;
+
+                    const parcalar = [satir];
+                    if (i > 0 && unvanSatiriUygunMu(ustBolge[i - 1]) &&
+                        !sirketKelimesi.test(firmaAnahtarMetni(ustBolge[i - 1])) &&
+                        !/\\b(?:istanbul|ankara|izmir|kartal|maltepe)\\b/i.test(ustBolge[i - 1])) {{
+                        parcalar.unshift(ustBolge[i - 1]);
                     }}
-                    if (/mahallesi|mah\\.|sokak|sk\\.|cadde|cad\\.|istanbul|ankara|izmir|türkiye/i.test(arindirilmis)) {{
-                        return;
-                    }}
-                    if (/^0?\\(?\\d{{3}}\\)?\\s*\\d{{3}}|^\\+?90|\\d{{3}}\\s*\\d{{3}}\\s*\\d{{2}}\\s*\\d{{2}}/.test(arindirilmis)) {{
-                        return;
-                    }}
-
-                    if (unvanRegex.test(arindirilmis)) {{
-                        const onceki = ustBolge[i - 1];
-                        if (onceki) {{
-                            const temizOnceki = unvanSatiriniTemizle(
-                                onceki.replace(copKelimeRegex, " ")
-                            );
-                            if (
-                                temizOnceki.length >= 6 &&
-                                !temizOnceki.includes("@") &&
-                                !temizOnceki.includes("%") &&
-                                !/[|<>{{\\[\\]=~^*]/.test(temizOnceki) &&
-                                !/(mahallesi|mah\\.|sokak|sk\\.|cadde|cad\\.)/i.test(temizOnceki) &&
-                                !seciliSatirlar.includes(temizOnceki)
-                            ) {{
-                                seciliSatirlar.push(temizOnceki);
-                            }}
-                        }}
-
-                        const temizSuAn = unvanSatiriniTemizle(arindirilmis);
-                        if (temizSuAn.length >= 6 && !seciliSatirlar.includes(temizSuAn)) {{
-                            seciliSatirlar.push(temizSuAn);
+                    if (!unvanSonu.test(firmaAnahtarMetni(satir))) {{
+                        for (let j = i + 1; j < Math.min(i + 4, ustBolge.length); j++) {{
+                            const devam = ustBolge[j];
+                            if (!unvanSatiriUygunMu(devam)) break;
+                            if (!sirketKelimesi.test(firmaAnahtarMetni(devam)) && !/^(?:ve|dış|dis|iç|ic)\\b/i.test(devam)) break;
+                            parcalar.push(devam);
+                            if (unvanSonu.test(firmaAnahtarMetni(devam))) break;
                         }}
                     }}
-                }});
+                    let aday = parcalar.join(" ").replace(/\\s+/g, " ").trim();
+                    const dbTam = dbCariEsles(aday);
+                    const dbSadece = dbCariEsles(satir);
+                    if (dbSadece && !dbTam) aday = satir;
+                    const puan = (unvanSonu.test(firmaAnahtarMetni(aday)) ? 5 : 0) +
+                        (/(?:limited|ltd|anonim|ticaret)/i.test(firmaAnahtarMetni(aday)) ? 3 : 0) +
+                        (Math.min(aday.split(/\\s+/).length, 9) / 10);
+                    firmaAdaylari.push({{ aday, puan, indeks: i }});
+                }}
 
-                let firmaMetni = seciliSatirlar.join(" ").trim();
+                firmaAdaylari.sort((a, b) => b.puan - a.puan || a.indeks - b.indeks);
+                let firmaMetni = firmaAdaylari.length ? firmaAdaylari[0].aday : "";
+
                 if (!firmaMetni && dbCariler.length) {{
-                    const dbFallback = ustBolge
-                        .map(s => dbCariEsles(unvanSatiriniTemizle(s.replace(copKelimeRegex, " "))))
-                        .find(Boolean);
-                    if (dbFallback) firmaMetni = dbFallback;
+                    for (const satir of ustBolge) {{
+                        if (!unvanSatiriUygunMu(satir)) continue;
+                        const eslesme = dbCariEsles(satir);
+                        if (eslesme) {{
+                            firmaMetni = eslesme;
+                            break;
+                        }}
+                    }}
                 }}
-
                 if (firmaMetni) {{
+                    firmaMetni = firmaMetni
+                        .replace(/\\be[-\\s]*ar(?:şiv|siv|sıv)?\\b/gi, " ")
+                        .replace(/\\bt[ıi]caret\\b/gi, "Ticaret")
+                        .replace(/\\bl[ıi]m[ıi]ted\\b/gi, "Limited")
+                        .replace(/s[ıi]{{1,2}}rk[eıi]t[ıi]/gi, "Şirketi")
+                        .replace(/\\bş[ıi]rk[eıi]t[ıi]\\b/gi, "Şirketi")
+                        .replace(/\\s+/g, " ").trim();
                     const dbFirma = dbCariEsles(firmaMetni);
-                    yaz(cariInp, dbFirma || trBaslik(firmaMetni), "Cari");
+                    veri.cari = (dbFirma || trBaslik(firmaMetni)).trim();
                 }}
-
-                // 3) Kalem Satırı
                 const kalemIdx = satirlar.findIndex(s =>
                     !/hizmet\\s*\\/\\s*[üu]r[üu]n/i.test(s) &&
                     /\\d+[.,]\\d+\\s*(?:metrekare|metreküp|metrekup|metrek|etrekare|mtül|mtul|m²|m2|m³|m3|adet|kg|litre|lt|paket|kutu|metre)/i.test(s)
@@ -729,24 +865,27 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
                     const mbMatch = tamKalem.match(/(\\d+(?:[.,]\\d+)?)\\s*(metrekare|metreküp|metrekup|metrek|etrekare|mtül|mtul|m²|m2|m³|m3|adet|kg|litre|lt|paket|kutu|metre)[:.,;)]*/i);
                     if (mbMatch) {{
-                        yaz(miktarInp, sayiTemizleVeYuvarla(mbMatch[1]), "Miktar");
+                        veri.miktar = sayiTemizleVeYuvarla(mbMatch[1]);
 
                         const normBirim = birimNormalizeEt(mbMatch[2]);
                         if (normBirim) {{
-                            birimSeciminiGuncelle(normBirim);
-                            ozet.push("Birim:" + normBirim);
+                            veri.birim = normBirim;
                         }}
 
                         const birimSonrasi = tamKalem.slice(mbMatch.index + mbMatch[0].length);
                         const fiyatMatch = birimSonrasi.match(/^\\s*(\\d{{1,3}}(?:\\.\\d{{3}})*(?:,\\d+)?|\\d+(?:[.,]\\d+)?)\\s*(?:TL)?/i);
                         if (fiyatMatch) {{
-                            yaz(fiyatInp, sayiTemizleVeYuvarla(fiyatMatch[1]), "Fiyat");
+                            const tutar = sayiTemizleVeYuvarla(fiyatMatch[1]);
+                            const sayisal = Number(tutar.replace(/\\./g, "").replace(",", "."));
+                            if (tutar && Number.isFinite(sayisal) && sayisal < 100000) {{
+                                veri.fiyat = tutar;
+                            }}
                         }}
                     }}
 
                     const kdvMatch = tamKalem.match(/%\\s*(\\d{{1,2}})(?:[.,]\\d{{1,2}})?/);
                     if (kdvMatch) {{
-                        yaz(kdvInp, kdvMatch[1], "KDV");
+                        veri.kdv = kdvMatch[1];
                     }}
 
                     let urunAdi = kSatir.replace(/^\\d+\\s+/, "");
@@ -760,15 +899,12 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
                     if (urunAdi) {{
                         const dbStok = dbStokEsles(urunAdi);
-                        yaz(urunInp, dbStok ? dbStok.ad : urunAdi.toUpperCase(), "Ürün");
+                        veri.urun = dbStok ? dbStok.ad : urunAdi.toUpperCase();
                     }}
                 }}
 
-                console.log("Aktarım özeti:", ozet);
-                if (yazildi) {{
-                    durumBildir("Aktarıldı -> " + ozet.join(" | "), "#0f766e");
-                }}
-                return yazildi;
+                targetWin.__qrSonAyiklananVeri = veri;
+                return ayiklananVeriyiKutuLaraUygula(veri, true);
             }}
 
             function canvasHazirla(kaynak, maxBoyut, kontrast, kirpOran = 0) {{
@@ -797,13 +933,13 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
             async function canvasDanOcrIleOku(kaynak) {{
                 try {{
-                    durumBildir("Fatura resmi okunuyor...", "#164e63");
+                    durumBildir("Fatura resmi okunuyor...", "#164e63", 25000);
                     const cnv = canvasHazirla(kaynak, 2200, true, 0);
                     if (!cnv) return false;
 
                     const Tesseract = await ocrYukle();
                     if (!Tesseract) {{
-                        durumBildir("OCR kütüphanesi yüklenemedi. İnternet bağlantısını kontrol edin.", "#b45309");
+                        durumBildir("OCR kütüphanesi yüklenemedi. İnternet bağlantısını kontrol edin.", "#b45309", 4000);
                         return false;
                     }}
 
@@ -812,14 +948,34 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                         logger: bilgi => {{
                             if (bilgi.status === "recognizing text" && bilgi.progress !== undefined) {{
                                 const yuzde = Math.round(bilgi.progress * 100);
-                                durumBildir("Resim okunuyor: %" + yuzde, "#164e63");
+                                durumBildir("Resim okunuyor: %" + yuzde, "#164e63", 25000);
                             }}
                         }}
                     }});
 
                     const metin = sonuc && sonuc.data ? sonuc.data.text : "";
                     console.log("OCR sonucu:", metin);
-                    return resimMetnindenAlanlariAyikla(metin);
+                    let firmaOcrMetni = "";
+                    try {{
+                        const w = kaynak.naturalWidth || kaynak.width;
+                        const h = kaynak.naturalHeight || kaynak.height;
+                        const cw = Math.round(w * 0.52);
+                        const ch = Math.round(h * 0.48);
+                        const oran = Math.min(3, 2400 / Math.max(cw, ch));
+                        const firmaCanvas = doc.createElement("canvas");
+                        firmaCanvas.width = Math.max(1, Math.round(cw * oran));
+                        firmaCanvas.height = Math.max(1, Math.round(ch * oran));
+                        const ctx = firmaCanvas.getContext("2d");
+                        ctx.fillStyle = "white";
+                        ctx.fillRect(0, 0, firmaCanvas.width, firmaCanvas.height);
+                        ctx.drawImage(kaynak, 0, 0, cw, ch, 0, 0, firmaCanvas.width, firmaCanvas.height);
+                        const firmaSonuc = await Tesseract.recognize(firmaCanvas, "tur+eng", {{
+                            langPath: "https://tessdata.projectnaptha.com/4.0.0"
+                        }});
+                        firmaOcrMetni = firmaSonuc.data ? firmaSonuc.data.text : "";
+                        console.log("Firma OCR sonucu:", firmaOcrMetni);
+                    }} catch (firmaHata) {{ console.warn("Firma OCR:", firmaHata); }}
+                    return resimMetnindenAlanlariAyikla(metin, firmaOcrMetni);
                 }} catch (hata) {{
                     console.error("OCR hatası:", hata);
                     return false;
@@ -866,13 +1022,13 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                         if (!dosya || analizDevamEdiyor) return;
 
                         if (!dosya.type.startsWith("image/")) {{
-                            durumBildir("Lütfen bir resim seçin.", "#b45309");
+                            durumBildir("Lütfen bir resim seçin.", "#b45309", 4000);
                             gizliDosya.value = "";
                             return;
                         }}
 
                         analizDevamEdiyor = true;
-                        durumBildir("Resim analiz ediliyor: " + (dosya.name || "Adsız"), "#164e63");
+                        durumBildir("Resim analiz ediliyor: " + (dosya.name || "Adsız"), "#164e63", 25000);
 
                         const url = win.URL.createObjectURL(dosya);
                         const img = new win.Image();
@@ -881,11 +1037,11 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                             try {{
                                 const ok = await cekilenResmiAnalizEt(img);
                                 if (!ok) {{
-                                    durumBildir("Bilgi okunamadı. Daha net ve yakın çekim deneyin.", "#b45309");
+                                    durumBildir("Bilgi okunamadı. Daha net ve yakın çekim deneyin.", "#b45309", 4000);
                                 }}
                             }} catch (hata) {{
                                 console.error(hata);
-                                durumBildir("Analiz sırasında hata oluştu.", "#b45309");
+                                durumBildir("Analiz sırasında hata oluştu.", "#b45309", 4000);
                             }} finally {{
                                 win.URL.revokeObjectURL(url);
                                 gizliDosya.value = "";
@@ -897,7 +1053,7 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
                             win.URL.revokeObjectURL(url);
                             gizliDosya.value = "";
                             analizDevamEdiyor = false;
-                            durumBildir("Fotoğraf açılamadı.", "#b45309");
+                            durumBildir("Fotoğraf açılamadı.", "#b45309", 4000);
                         }};
 
                         img.src = url;
@@ -907,12 +1063,12 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
 
             function dogrudanResimSecmeyiAc() {{
                 if (analizDevamEdiyor) {{
-                    durumBildir("Önceki fotoğraf analiz ediliyor.", "#b45309");
+                    durumBildir("Önceki fotoğraf analiz ediliyor.", "#b45309", 4000);
                     return;
                 }}
                 gizliAraclariHazirla();
                 if (!gizliDosya) {{
-                    durumBildir("Dosya seçici oluşturulamadı.", "#b45309");
+                    durumBildir("Dosya seçici oluşturulamadı.", "#b45309", 4000);
                     return;
                 }}
                 gizliDosya.click();
@@ -941,15 +1097,15 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
             gizliAraclariHazirla();
             kameraButonlariniBagla();
 
-            if (win.__qrKameraObserver) {{
-                win.__qrKameraObserver.disconnect();
+            if (targetWin.__qrKameraObserver) {{
+                targetWin.__qrKameraObserver.disconnect();
             }}
 
-            win.__qrKameraObserver = new win.MutationObserver(() => {{
+            targetWin.__qrKameraObserver = new win.MutationObserver(() => {{
                 kameraButonlariniBagla();
             }});
 
-            win.__qrKameraObserver.observe(doc.body, {{
+            targetWin.__qrKameraObserver.observe(doc.body, {{
                 childList: true,
                 subtree: true
             }});
@@ -959,19 +1115,6 @@ def kamera_ve_karekod_okuyucu_bileseni(cari_onerileri=None, stok_onerileri=None)
         height=0,
         width=0,
     )
-                                
-                                
-                                
-                                
-                                
-                                
-                                
-                                
-                                
-                                
-                                
-                                
-                                
 
 
 def canli_para_formati_aktif_et():
@@ -1121,7 +1264,7 @@ def tiklaninca_buyuyen_kutulari_aktif_et():
         <script>
         (function() {
             const doc = window.parent.document;
-            const hedefler = ["En (cm)", "Boy (cm)", "Adet", "Miktar", "Alış Fiyatı", "KDV"];
+            const hedefler = ["En (cm)", "Boy (cm)", "Adet", "Miktar", "Alış Fiyat(₺)", "KDV"];
 
             if (!doc.getElementById("genis-kutu-stil")) {
                 const style = doc.createElement("style");
@@ -1311,13 +1454,22 @@ def tiklaninca_buyuyen_kutulari_aktif_et():
 
 
 def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
+    cari_list_js = json.dumps(
+        cari_onerileri if isinstance(cari_onerileri, list) else [],
+        ensure_ascii=False,
+    )
+    stok_list_js = json.dumps(
+        stok_onerileri if isinstance(stok_onerileri, list) else [],
+        ensure_ascii=False,
+    )
+
     components.html(
         f"""
         <script>
         (function() {{
             const doc = window.parent.document;
-            const cariList = {cari_onerileri};
-            const stokList = {stok_onerileri};
+            const cariList = {cari_list_js};
+            const stokList = {stok_list_js};
 
             if (!doc.getElementById("acilir-oneri-stil")) {{
                 const style = doc.createElement("style");
@@ -1372,6 +1524,22 @@ def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
                 if (eski) eski.remove();
             }}
 
+            function trBaslik(str) {{
+                return String(str || "")
+                    .split(/(\\s+)/)
+                    .map(parca => {{
+                        if (/^\\s+$/.test(parca) || !parca) return parca;
+                        const low = parca
+                            .replace(/İ/g, "i")
+                            .replace(/I/g, "ı")
+                            .toLocaleLowerCase("tr-TR");
+                        const ilk = low.charAt(0);
+                        const ilkBuyuk = ilk === "i" ? "İ" : (ilk === "ı" ? "I" : ilk.toLocaleUpperCase("tr-TR"));
+                        return ilkBuyuk + low.slice(1);
+                    }})
+                    .join("");
+            }}
+
             function nativeDegerAta(input, deger) {{
                 const proto = window.HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
@@ -1411,6 +1579,33 @@ def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
                 const q = trKucuk(sorgu).trim();
                 const kaynak = tur === "cari" ? cariList : stokList;
                 if (!q) return [];
+                if (tur === "arama") {{
+                    const cariEsles = cariList
+                        .filter(item =>
+                            trKucuk(item.unvan).includes(q) ||
+                            trKucuk(item.kod).includes(q) ||
+                            trKucuk(item.alt).includes(q)
+                        )
+                        .map(item => ({{
+                            secimMetni: item.unvan,
+                            baslik: item.unvan,
+                            alt: item.alt || item.kod || "Cari Kart",
+                            birim: null
+                        }}));
+                    const stokEsles = stokList
+                        .filter(item =>
+                            trKucuk(item.ad).includes(q) ||
+                            trKucuk(item.kod).includes(q) ||
+                            trKucuk(item.birim).includes(q)
+                        )
+                        .map(item => ({{
+                            secimMetni: item.ad,
+                            baslik: item.ad,
+                            alt: item.kod ? (item.kod + " • " + item.birim) : item.birim,
+                            birim: null
+                        }}));
+                    return cariEsles.concat(stokEsles).slice(0, 8);
+                }}
                 if (tur === "cari") {{
                     return kaynak.filter(item =>
                         trKucuk(item.unvan).includes(q) ||
@@ -1446,13 +1641,15 @@ def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
 
                     const baslik = doc.createElement("span");
                     baslik.className = "acilir-oneri-baslik";
-                    baslik.textContent = tur === "cari" ? item.unvan : item.ad;
+                    baslik.textContent = tur === "arama" ? item.baslik : (tur === "cari" ? item.unvan : item.ad);
 
                     const alt = doc.createElement("span");
                     alt.className = "acilir-oneri-alt";
-                    alt.textContent = tur === "cari"
-                        ? (item.alt || item.kod || "Cari Kart")
-                        : (item.kod ? (item.kod + " • " + item.birim) : item.birim);
+                    alt.textContent = tur === "arama"
+                        ? item.alt
+                        : (tur === "cari"
+                            ? (item.alt || item.kod || "Cari Kart")
+                            : (item.kod ? (item.kod + " • " + item.birim) : item.birim));
 
                     satir.appendChild(baslik);
                     satir.appendChild(alt);
@@ -1460,7 +1657,9 @@ def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
                     satir.addEventListener("pointerdown", function(e) {{
                         e.preventDefault();
                         e.stopPropagation();
-                        if (tur === "cari") {{
+                        if (tur === "arama") {{
+                            nativeDegerAta(input, item.secimMetni);
+                        }} else if (tur === "cari") {{
                             nativeDegerAta(input, item.unvan);
                         }} else {{
                             nativeDegerAta(input, item.ad);
@@ -1478,9 +1677,13 @@ def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
             function kutuTurunuBul(input) {{
                 const wrap = input.closest('div[data-testid="stTextInput"]');
                 const lbl = wrap ? wrap.querySelector("label") : null;
-                if (!lbl) return null;
-                if (lbl.textContent.includes("Tedarikçi / Cari")) return "cari";
-                if (lbl.textContent.includes("Ürün Adı")) return "stok";
+                if (lbl) {{
+                    if (lbl.textContent.includes("Tedarikçi / Cari")) return "cari";
+                    if (lbl.textContent.includes("Ürün Adı")) return "stok";
+                }}
+                const keyWrap = input.closest('[class*="st-key-giris_arama_"]');
+                const ph = input.getAttribute("placeholder") || "";
+                if (keyWrap || ph.includes("Ara")) return "arama";
                 return null;
             }}
 
@@ -1490,9 +1693,23 @@ def acilir_oneri_listesini_aktif_et(cari_onerileri, stok_onerileri):
                     if (!tur || inp.dataset.acilirOneriBagli === "true") return;
                     inp.dataset.acilirOneriBagli = "true";
 
-                    inp.addEventListener("input", () => menuyuGoster(inp, tur));
-                    inp.addEventListener("focus", () => menuyuGoster(inp, tur));
-                    inp.addEventListener("click", () => menuyuGoster(inp, tur));
+                    inp.addEventListener("input", () => {{
+                        const bas = inp.selectionStart ?? inp.value.length;
+                        const son = inp.selectionEnd ?? inp.value.length;
+                        const yeni = trBaslik(inp.value);
+                        if (yeni !== inp.value) {{
+                            const proto = window.HTMLInputElement.prototype;
+                            const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                            if (setter) setter.call(inp, yeni);
+                            else inp.value = yeni;
+                            if (inp._valueTracker) inp._valueTracker.setValue("");
+                            inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                            try {{ inp.setSelectionRange(bas, son); }} catch (_) {{}}
+                        }}
+                        menuyuGoster(inp, tur);
+                    }});
+                    inp.addEventListener("focus", () => {{ menuyuGoster(inp, tur); }});
+                    inp.addEventListener("click", () => {{ menuyuGoster(inp, tur); }});
                 }});
             }}
 
@@ -1674,10 +1891,10 @@ def _cari_kaydi_al_veya_olustur(cur, cari_unvan_temiz):
 
     cur.execute(
         """
-        INSERT INTO cariler (unvan, grup, bakiye)
-        VALUES (?, 'Tedarikçi', 0.0)
+        INSERT INTO cariler (unvan, ticari_unvan, grup, grubu, bakiye)
+        VALUES (?, ?, 'Tedarikçi', 'Tedarikçi', 0.0)
         """,
-        (cari_unvan_temiz,),
+        (cari_unvan_temiz, cari_unvan_temiz),
     )
     return int(cur.lastrowid), cari_unvan_temiz
 
@@ -1699,12 +1916,24 @@ def _stok_kaydi_al_veya_olustur(cur, kalem):
             if tr_lower(row["stok_adi"]) == tr_lower(stok_adi_temiz):
                 return int(row["id"]), baslik_harfleri_buyut(row["stok_adi"])
 
+        stok_kodu = str(kalem.get("stok_kodu") or "").strip()
+        if not stok_kodu:
+            cur.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM stok_kartlari")
+            sira = int(cur.fetchone()[0] or 1)
+            while True:
+                aday_kod = f"STK-{sira:04d}"
+                cur.execute("SELECT 1 FROM stok_kartlari WHERE stok_kodu = ? LIMIT 1", (aday_kod,))
+                if not cur.fetchone():
+                    stok_kodu = aday_kod
+                    break
+                sira += 1
+
         cur.execute(
             """
-            INSERT INTO stok_kartlari (stok_adi, birim, stok_turu, miktar, alis_fiyati, satis_fiyati)
-            VALUES (?, ?, 'Plaka', 0.0, ?, 0.0)
+            INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, stok_turu, miktar, alis_fiyati, satis_fiyati)
+            VALUES (?, ?, ?, 'Plaka', 0.0, ?, 0.0)
             """,
-            (stok_adi_temiz, birim_temiz, fiyat_val),
+            (stok_kodu, stok_adi_temiz, birim_temiz, fiyat_val),
         )
         return int(cur.lastrowid), stok_adi_temiz
 
@@ -1845,9 +2074,12 @@ def belgeyi_veritabanina_kaydet(
 
         conn.commit()
         return True, f"{belge_no} başarıyla {mesaj_ek} ve stoklara işlendi."
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError as exc:
         conn.rollback()
-        return False, f"{belge_no} belge numarası zaten kayıtlı. Lütfen yeni numara girin."
+        hata = str(exc)
+        if "stok_giris_belgeleri.belge_no" in hata:
+            return False, f"{belge_no} belge numarası zaten kayıtlı. Lütfen yeni numara girin."
+        return False, f"Veritabanı kısıt hatası ({belge_no}): {hata}"
     except Exception as exc:
         conn.rollback()
         return False, f"Kayıt sırasında hata oluştu: {exc}"
@@ -1900,6 +2132,7 @@ def _belge_detay_icerigi_ciz(belge):
 <div>Belge No: <strong>{belge['belge_no']}</strong></div>
 <div>Cari: <strong>{cari_ad}</strong></div>
 </div>
+
 <div style="text-align:right;">
 <div>İşlem: <strong>{_tarih_tr(belge.get('islem_tarihi'))}</strong></div>
 <div style="color:#0f766e; font-weight:700;">{belge.get('durum') or 'STOK İŞLENDİ'}</div>
@@ -2214,6 +2447,44 @@ def apply_styles():
             overflow: hidden !important;
             text-overflow: ellipsis !important;
         }
+        div[class*="st-key-giris_kamera_btn_"] button {
+            background: linear-gradient(135deg, #164e63 0%, #0f766e 100%) !important;
+            border: 1px solid #115e59 !important;
+            border-radius: 10px !important;
+            color: #ffffff !important;
+            width: 42px !important;
+            min-width: 42px !important;
+            max-width: 42px !important;
+            height: 42px !important;
+            min-height: 42px !important;
+            padding: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            cursor: pointer !important;
+            box-shadow: 0 3px 8px rgba(15, 118, 110, 0.25) !important;
+            transition: all 0.2s ease !important;
+            position: relative !important;
+        }
+        div[class*="st-key-giris_kamera_btn_"] button:hover {
+            background: linear-gradient(135deg, #0f766e 0%, #0d9488 100%) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 5px 12px rgba(15, 118, 110, 0.35) !important;
+            border-color: #0d9488 !important;
+        }
+        div[class*="st-key-giris_kamera_btn_"] button p {
+            font-size: 0 !important;
+        }
+        div[class*="st-key-giris_kamera_btn_"] button::after {
+            content: "" !important;
+            width: 22px !important;
+            height: 22px !important;
+            background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="%23ffffff" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0ZM12 12v.008H12V12Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5h2.5M18.5 10.5h2.5M6 14v2M18 14v2"/></svg>') !important;
+            background-size: contain !important;
+            background-repeat: no-repeat !important;
+            background-position: center !important;
+            display: block !important;
+        }
         @media screen and (max-width: 480px) {
             .main .block-container {
                 padding-left: 6px !important;
@@ -2359,6 +2630,40 @@ def fatura_giris_ekrani_bileseni():
         st.session_state["giris_secili_id"] = st.session_state.pop("giris_pending_secili_id")
     if "giris_pending_rev_inc" in st.session_state:
         st.session_state["giris_form_rev"] += int(st.session_state.pop("giris_pending_rev_inc"))
+    if "giris_pending_urun_adi" in st.session_state:
+        _rev = int(st.session_state.get("giris_form_rev", 0))
+        _ocr_urun = str(st.session_state.pop("giris_pending_urun_adi") or "").strip()
+        if _ocr_urun:
+            st.session_state[f"giris_urun_ara_{_rev}"] = _ocr_urun
+
+    ocr_param = st.query_params.get("ocr")
+    if ocr_param:
+        try:
+            padded = str(ocr_param).replace("-", "+").replace("_", "/")
+            padded += "=" * ((4 - len(padded) % 4) % 4)
+            ocr_veri = json.loads(base64.b64decode(padded).decode("utf-8"))
+            ocr_ts = str(ocr_veri.get("ts") or "")
+            if ocr_ts and ocr_ts != st.session_state.get("giris_son_ocr_ts"):
+                st.session_state["giris_son_ocr_ts"] = ocr_ts
+                _rev = int(st.session_state.get("giris_form_rev", 0))
+                if ocr_veri.get("belgeNo"):
+                    st.session_state[f"giris_belge_no_input_{_rev}"] = str(ocr_veri["belgeNo"]).strip()
+                if ocr_veri.get("cari"):
+                    st.session_state[f"giris_cari_ara_{_rev}"] = baslik_harfleri_buyut(ocr_veri["cari"])
+                if ocr_veri.get("urun"):
+                    st.session_state[f"giris_urun_ara_{_rev}"] = baslik_harfleri_buyut(ocr_veri["urun"])
+                if ocr_veri.get("miktar"):
+                    st.session_state[f"giris_miktar_input_{_rev}"] = str(ocr_veri["miktar"]).strip()
+                if ocr_veri.get("birim"):
+                    st.session_state[f"giris_birim_sec_{_rev}"] = normalize_birim(ocr_veri["birim"])
+                if ocr_veri.get("fiyat"):
+                    st.session_state[f"giris_fiyat_input_{_rev}"] = str(ocr_veri["fiyat"]).strip()
+                if ocr_veri.get("kdv"):
+                    st.session_state[f"giris_kdv_sec_{_rev}"] = re.sub(r"\D", "", str(ocr_veri["kdv"]))[:2]
+                st.query_params.pop("ocr", None)
+                st.rerun()
+        except Exception:
+            st.query_params.pop("ocr", None)
 
     def formu_temizle():
         yeni_rev = st.session_state["giris_form_rev"] + 1
@@ -2565,10 +2870,10 @@ def fatura_giris_ekrani_bileseni():
                 st.rerun()
         with c_cam:
             st.button(
-                "📷",
+                "📸",
                 key=f"giris_kamera_btn_{rev}",
-                use_container_width=False,
-                help="Resim çek ve QR / belge verisini oku",
+                use_container_width=True,
+                help="Belge / Fatura Fotoğrafı Çek ve Tara (OCR)",
             )
 
         c1, c2 = st.columns([1.1, 1.1], gap="small")
@@ -3054,7 +3359,6 @@ def fatura_giris_ekrani_bileseni():
 </div>
 <div style="text-align:right;">
 <div style="color:#0f172a;">İşlem: <strong>{_tarih_tr(b.get('islem_tarihi'))}</strong></div>
-<div style="color:#0f766e; font-weight:700; margin-top:2px;">{b.get('durum') or 'STOK İŞLENDİ'}</div>
 </div>
 </div>
 <div style="overflow-x:auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;">
@@ -3116,7 +3420,7 @@ def fatura_giris_ekrani_bileseni():
                 liste_kdv_top = sum(float(b.get("kdv_tutari") or 0.0) for b in filtrelenen)
                 liste_genel_top = sum(float(b.get("genel_toplam") or 0.0) for b in filtrelenen)
 
-                st.markdown(
+                tablo_html = (
                     f"""<div class="ozet-tablo-wrap">
 <table class="ozet-tablo">
 <thead>
@@ -3151,9 +3455,15 @@ def fatura_giris_ekrani_bileseni():
 <td style="padding:6px 6px; text-align:right; font-weight:700; color:#0f172a; white-space:nowrap;">₺ {format_tr(liste_genel_top)}</td>
 </tr>
 </table>
-</div>""",
-                    unsafe_allow_html=True,
+</div>"""
                 )
+
+                if len(filtrelenen) > 5:
+                    tablo_alani = st.container(height=420, border=False)
+                    with tablo_alani:
+                        st.markdown(tablo_html, unsafe_allow_html=True)
+                else:
+                    st.markdown(tablo_html, unsafe_allow_html=True)
                 secenekler = {
                     f"{b['belge_no']} - {baslik_harfleri_buyut(b.get('cari_unvan') or 'Genel Tedarikçi')}": int(b["id"])
                     for b in filtrelenen

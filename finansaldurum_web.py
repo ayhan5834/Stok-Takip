@@ -1,9 +1,10 @@
 import os
+from pathlib import Path
 import sqlite3
 from datetime import datetime, date, timedelta
 import streamlit as st
 
-DB_PATH = "stok_takip.db"
+DB_PATH = str(Path(__file__).resolve().parent / "stok_takip.db")
 
 
 def _get_conn():
@@ -83,193 +84,65 @@ def _pick_first(d, keys, default=None):
 
 
 def _verileri_yukle():
+    """Tek ortak cari bakiyesinden borc/alacak hesapla; nakit hareketlerini tekrar dusme."""
     bugun = date.today()
     yedi_gun_sonra = bugun + timedelta(days=7)
-
     if not os.path.exists(DB_PATH):
         return [], []
 
     conn = _get_conn()
-    cur = conn.cursor()
-
-    # 1) Cariler haritası
-    cari_map = {}
-    cari_name_map = {}
-    if _table_exists(cur, "cariler"):
-        ccols = _get_cols(cur, "cariler")
-        if ccols:
-            for r in cur.execute("SELECT * FROM cariler").fetchall():
+    try:
+        cur = conn.cursor()
+        if not _table_exists(cur, "cariler"):
+            return [], []
+        borc_kayitlari, alacak_kayitlari = [], []
+        # Vade tarihleri bilgi amaclidir; tahsilat/odeme belirli faturaya bagli
+        # olmadigindan fatura bazinda odenmis tutar atamasi yapilmaz.
+        vade_haritasi = {}
+        for tablo in ("stok_giris_belgeleri", "stok_cikis_belgeleri",
+                      "alis_faturalari", "satis_faturalari"):
+            if not _table_exists(cur, tablo):
+                continue
+            kolonlar = _get_cols(cur, tablo)
+            if "cari_id" not in kolonlar:
+                continue
+            for r in cur.execute(f'SELECT * FROM "{tablo}"').fetchall():
                 d = dict(r)
-                cid = d.get("id")
-                unvan = _pick_first(d, ["unvan", "cari_unvan", "ad", "isim"], "")
-                if cid is not None:
-                    cari_map[cid] = d
-                if unvan:
-                    cari_name_map[str(unvan).strip().lower()] = d
+                cid = d.get("cari_id")
+                if cid is None:
+                    continue
+                vade = _parse_date(_pick_first(d, ["vade_tarihi", "vade", "son_odeme_tarihi"]))
+                if vade is not None:
+                    yon = "BORC" if tablo in ("stok_giris_belgeleri", "alis_faturalari") else "ALACAK"
+                    vade_haritasi.setdefault((cid, yon), []).append(vade)
 
-    # 2) Tahsilat ve Ödeme toplamları (belge veya cari bazlı)
-    tahsilat_by_belge = {}
-    tahsilat_by_cari = {}
-    if _table_exists(cur, "tahsilatlar"):
-        for r in cur.execute("SELECT * FROM tahsilatlar").fetchall():
+        for r in cur.execute('SELECT * FROM "cariler"').fetchall():
             d = dict(r)
-            tutar = _safe_float(_pick_first(d, ["tutar", "miktar", "toplam", "odenen_tutar"], 0.0))
-            bno = str(_pick_first(d, ["belge_no", "fatura_no", "fis_no", "makbuz_no"], "")).strip()
-            cid = d.get("cari_id")
-            if bno:
-                tahsilat_by_belge[bno] = tahsilat_by_belge.get(bno, 0.0) + tutar
-            if cid is not None:
-                tahsilat_by_cari[cid] = tahsilat_by_cari.get(cid, 0.0) + tutar
-
-    odeme_by_belge = {}
-    odeme_by_cari = {}
-    if _table_exists(cur, "odemeler"):
-        for r in cur.execute("SELECT * FROM odemeler").fetchall():
-            d = dict(r)
-            tutar = _safe_float(_pick_first(d, ["tutar", "miktar", "toplam", "odenen_tutar"], 0.0))
-            bno = str(_pick_first(d, ["belge_no", "fatura_no", "fis_no", "makbuz_no"], "")).strip()
-            cid = d.get("cari_id")
-            if bno:
-                odeme_by_belge[bno] = odeme_by_belge.get(bno, 0.0) + tutar
-            if cid is not None:
-                odeme_by_cari[cid] = odeme_by_cari.get(cid, 0.0) + tutar
-
-    alacak_kayitlari = []
-    borc_kayitlari = []
-    islendi_cari_id = set()
-
-    # 3) Satış Faturaları / Çıkış Belgeleri -> ALACAKLARIM
-    satis_tablolar = ["stok_cikis_belgeleri", "satis_faturalari", "faturalar", "cikis_belgeleri"]
-    for tbl in satis_tablolar:
-        if not _table_exists(cur, tbl):
-            continue
-        for r in cur.execute(f"SELECT * FROM {tbl}").fetchall():
-            d = dict(r)
-            belge_no = str(_pick_first(d, ["belge_no", "fatura_no", "fis_no"], f"STS-{d.get('id', '')}")).strip()
-            tarih_str = str(_pick_first(d, ["tarih", "belge_tarihi", "islem_tarihi"], "")).strip()
-            vade_str = str(_pick_first(d, ["vade_tarihi", "vade", "son_odeme_tarihi"], "")).strip()
-            tarih_dt = _parse_date(tarih_str) or bugun
-            vade_dt = _parse_date(vade_str) or tarih_dt
-
-            cid = d.get("cari_id")
-            unvan = str(_pick_first(d, ["cari_unvan", "unvan", "musteri_adi"], "")).strip()
-            if not unvan and cid in cari_map:
-                unvan = str(_pick_first(cari_map[cid], ["unvan", "cari_unvan", "ad"], "Müşteri")).strip()
-            if not unvan:
-                unvan = "Genel Müşteri"
-
-            toplam = _safe_float(_pick_first(d, ["genel_toplam", "toplam_tutar", "tutar", "ara_toplam"], 0.0))
-            if toplam <= 0:
+            cid = d.get("id")
+            bakiye = round(_safe_float(d.get("bakiye")), 2)
+            if abs(bakiye) < 0.01:
                 continue
+            tip = "ALACAK" if bakiye > 0 else "BORC"
+            unvan = str(_pick_first(d, ["ticari_unvan", "unvan", "cari_unvan", "ad"], f"Cari #{cid}")).strip()
+            vade_listesi = vade_haritasi.get((cid, tip), [])
+            vade = min(vade_listesi) if vade_listesi else None
+            # Vadesiz carileri bugun vadeli varsayip yanlis uyarma.
+            gecmis = vade is not None and vade < bugun
+            yaklasiyor = vade is not None and bugun <= vade <= yedi_gun_sonra
+            kayit = {
+                "tip": tip, "belge_no": str(_pick_first(d, ["cari_kodu"], f"CR-{cid}")),
+                "unvan": unvan, "tarih": bugun, "vade": vade,
+                "toplam": abs(bakiye), "kalan": abs(bakiye),
+                "aciklama": "Cari net bakiye (fatura, ödeme ve tahsilat sonrası)",
+                "vadesi_gecmis": gecmis, "yedi_gun_icinde": yaklasiyor,
+            }
+            (alacak_kayitlari if bakiye > 0 else borc_kayitlari).append(kayit)
 
-            odenen = tahsilat_by_belge.get(belge_no, 0.0)
-            kalan = max(0.0, toplam - odenen)
-            if kalan <= 0.009:
-                continue
-
-            if cid is not None:
-                islendi_cari_id.add(cid)
-
-            aciklama = str(_pick_first(d, ["aciklama", "notlar", "belge_turu"], "Stok Satış / Çıkış")).strip()
-            alacak_kayitlari.append({
-                "tip": "ALACAK",
-                "belge_no": belge_no,
-                "unvan": unvan,
-                "tarih": tarih_dt,
-                "vade": vade_dt,
-                "toplam": toplam,
-                "kalan": kalan,
-                "aciklama": aciklama,
-                "vadesi_gecmis": vade_dt < bugun,
-                "yedi_gun_icinde": bugun <= vade_dt <= yedi_gun_sonra,
-            })
-
-    # 4) Alış Faturaları / Giriş Belgeleri -> BORÇLARIM
-    alis_tablolar = ["stok_giris_belgeleri", "alis_faturalari", "giris_belgeleri"]
-    for tbl in alis_tablolar:
-        if not _table_exists(cur, tbl):
-            continue
-        for r in cur.execute(f"SELECT * FROM {tbl}").fetchall():
-            d = dict(r)
-            belge_no = str(_pick_first(d, ["belge_no", "fatura_no", "irsaliye_no"], f"IRS-{d.get('id', '')}")).strip()
-            tarih_str = str(_pick_first(d, ["tarih", "belge_tarihi", "islem_tarihi"], "")).strip()
-            vade_str = str(_pick_first(d, ["vade_tarihi", "vade", "son_odeme_tarihi"], "")).strip()
-            tarih_dt = _parse_date(tarih_str) or bugun
-            vade_dt = _parse_date(vade_str) or tarih_dt
-
-            cid = d.get("cari_id")
-            unvan = str(_pick_first(d, ["cari_unvan", "unvan", "tedarikci_adi"], "")).strip()
-            if not unvan and cid in cari_map:
-                unvan = str(_pick_first(cari_map[cid], ["unvan", "cari_unvan", "ad"], "Tedarikçi")).strip()
-            if not unvan:
-                unvan = "Genel Tedarikçi"
-
-            toplam = _safe_float(_pick_first(d, ["genel_toplam", "toplam_tutar", "tutar", "ara_toplam"], 0.0))
-            if toplam <= 0:
-                continue
-
-            odenen = odeme_by_belge.get(belge_no, 0.0)
-            kalan = max(0.0, toplam - odenen)
-            if kalan <= 0.009:
-                continue
-
-            if cid is not None:
-                islendi_cari_id.add(cid)
-
-            aciklama = str(_pick_first(d, ["aciklama", "notlar", "belge_turu"], "Stok Girişi / Alış")).strip()
-            borc_kayitlari.append({
-                "tip": "BORC",
-                "belge_no": belge_no,
-                "unvan": unvan,
-                "tarih": tarih_dt,
-                "vade": vade_dt,
-                "toplam": toplam,
-                "kalan": kalan,
-                "aciklama": aciklama,
-                "vadesi_gecmis": vade_dt < bugun,
-                "yedi_gun_icinde": bugun <= vade_dt <= yedi_gun_sonra,
-            })
-
-    # 5) Belgesi olmayan ama cariler tablosunda bakiye bulunan hesaplar
-    for cid, c in cari_map.items():
-        if cid in islendi_cari_id:
-            continue
-        bak = _safe_float(c.get("bakiye", 0.0))
-        if abs(bak) <= 0.009:
-            continue
-        unvan = str(_pick_first(c, ["unvan", "cari_unvan", "ad"], f"Cari #{cid}")).strip()
-        kod = str(_pick_first(c, ["cari_kodu", "kod"], f"CR-{cid:04d}")).strip()
-        if bak > 0:
-            alacak_kayitlari.append({
-                "tip": "ALACAK",
-                "belge_no": kod,
-                "unvan": unvan,
-                "tarih": bugun,
-                "vade": bugun,
-                "toplam": bak,
-                "kalan": bak,
-                "aciklama": "Cari Açılış / Genel Bakiye",
-                "vadesi_gecmis": False,
-                "yedi_gun_icinde": True,
-            })
-        else:
-            borc_kayitlari.append({
-                "tip": "BORC",
-                "belge_no": kod,
-                "unvan": unvan,
-                "tarih": bugun,
-                "vade": bugun,
-                "toplam": abs(bak),
-                "kalan": abs(bak),
-                "aciklama": "Cari Açılış / Genel Bakiye",
-                "vadesi_gecmis": False,
-                "yedi_gun_icinde": True,
-            })
-
-    conn.close()
-    alacak_kayitlari.sort(key=lambda x: x["vade"])
-    borc_kayitlari.sort(key=lambda x: x["vade"])
-    return borc_kayitlari, alacak_kayitlari
+        borc_kayitlari.sort(key=lambda x: x["vade"] or date.max)
+        alacak_kayitlari.sort(key=lambda x: x["vade"] or date.max)
+        return borc_kayitlari, alacak_kayitlari
+    finally:
+        conn.close()
 
 
 def finansal_durum_bileseni():
@@ -504,7 +377,7 @@ def finansal_durum_bileseni():
 
     f_borclar = _filtrele(borc_kayitlari)
     f_alacaklar = _filtrele(alacak_kayitlari)
-    f_takvim = sorted(f_borclar + f_alacaklar, key=lambda x: x["vade"])
+    f_takvim = sorted(f_borclar + f_alacaklar, key=lambda x: x["vade"] or date.max)
 
     tab1, tab2, tab3 = st.tabs([
         f"🔴 Borçlarım ({len(f_borclar)})",
@@ -522,7 +395,7 @@ def finansal_durum_bileseni():
             rozet_cls = "fd-pill-red" if is_borc else "fd-pill-green"
             rozet_txt = "BORÇ • ÖDENECEK" if is_borc else "ALACAK • TAHSİL EDİLECEK"
             vade_uyari = '<span class="fd-pill-warn">VADESİ GEÇMİŞ</span>' if k["vadesi_gecmis"] else ""
-            vade_fmt = k["vade"].strftime("%d.%m.%Y")
+            vade_fmt = k["vade"].strftime("%d.%m.%Y") if k["vade"] else "Vade belirtilmedi"
             tarih_fmt = k["tarih"].strftime("%d.%m.%Y")
 
             card = (

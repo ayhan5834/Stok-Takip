@@ -44,44 +44,18 @@ def _tablo_satir_sayisi(conn: sqlite3.Connection, tablo: str) -> int:
 
 
 def _veritabani_bul() -> tuple[Path, dict[str, int]]:
-    adaylar = [
-        "stok_takip.db",
-        "muhasebe_stok.db",
-        "muhasebe.db",
-        "Veritabani.db",
-    ]
-    mevcut_yollar: list[Path] = []
-    for ad in adaylar:
-        yol = BASE_DIR / ad
-        if yol.is_file() and yol not in mevcut_yollar:
-            mevcut_yollar.append(yol)
-    for yol in sorted(BASE_DIR.glob("*.db")):
-        if yol not in mevcut_yollar:
-            mevcut_yollar.append(yol)
-
-    if not mevcut_yollar:
-        return BASE_DIR / "stok_takip.db", {}
-
-    en_iyi_yol = mevcut_yollar[0]
-    en_iyi_sayim: dict[str, int] = {}
-    en_yuksek_hareket = -1
-
-    for yol in mevcut_yollar:
-        try:
-            conn = sqlite3.connect(str(yol), timeout=10, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            sayim = {t: _tablo_satir_sayisi(conn, t) for t in HAREKET_TABLOLARI}
-            sayim["cariler"] = _tablo_satir_sayisi(conn, "cariler")
-            conn.close()
-            toplam_hareket = sum(sayim[t] for t in HAREKET_TABLOLARI)
-            if toplam_hareket > en_yuksek_hareket:
-                en_yuksek_hareket = toplam_hareket
-                en_iyi_yol = yol
-                en_iyi_sayim = sayim
-        except sqlite3.Error:
-            continue
-
-    return en_iyi_yol, en_iyi_sayim
+    """Dort temel islemle ayni SQLite dosyasindan rapor al."""
+    yol = BASE_DIR / "stok_takip.db"
+    if not yol.is_file():
+        return yol, {}
+    conn = sqlite3.connect(str(yol), timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        sayim = {t: _tablo_satir_sayisi(conn, t) for t in HAREKET_TABLOLARI}
+        sayim["cariler"] = _tablo_satir_sayisi(conn, "cariler")
+        return yol, sayim
+    finally:
+        conn.close()
 
 
 DB_PATH, DB_SAYIMLARI = _veritabani_bul()
@@ -248,6 +222,17 @@ def _satir_bakiye_adimi(
     return bakiye + (a_t - b_t), yeni_alis_borc_gordu
 
 
+def _satis_hareketi_mi(tur_str: str, fis_no: str, kaynak_str: str = "") -> bool:
+    kay = str(kaynak_str or "").strip().casefold()
+    tur = str(tur_str or "").strip().casefold()
+    fis = str(fis_no or "").strip().upper()
+    return (
+        kay in ("satis_faturalari", "stok_cikis_belgeleri")
+        or fis.startswith("STS-")
+        or any(k in tur for k in ("satış", "satis", "stok çıkış", "stok cikis"))
+    )
+
+
 def _kalem_fiyat_ve_metin(kd: dict) -> str:
     sad = kd.get("stok_adi") or kd.get("urun_adi") or "Ürün"
     mik = _safe_float(kd.get("miktar"), 0.0)
@@ -282,6 +267,7 @@ def _cari_haritasini_yukle(conn: sqlite3.Connection) -> tuple[dict[str, dict], d
     cols = _kolonlar(conn, "cariler")
     c_kod = _kolon_bul(cols, ("cari_kodu", "CariKod", "MKod"))
     c_unvan = _kolon_bul(cols, ("ticari_unvan", "unvan", "cari_adi"))
+    c_unvan_yedek = "unvan" if "unvan" in cols and c_unvan != "unvan" else None
     c_grubu = _kolon_bul(cols, ("grubu", "grup"))
     c_tel = _kolon_bul(cols, ("telefon",))
     c_ilce = _kolon_bul(cols, ("ilce",))
@@ -292,7 +278,10 @@ def _cari_haritasini_yukle(conn: sqlite3.Connection) -> tuple[dict[str, dict], d
     if c_kod:
         sec.append(f'"{c_kod}" AS Kod')
     if c_unvan:
-        sec.append(f'"{c_unvan}" AS Unvan')
+        if c_unvan_yedek:
+            sec.append(f'COALESCE(NULLIF(TRIM("{c_unvan}"), \'\'), NULLIF(TRIM("{c_unvan_yedek}"), \'\'), \'\') AS Unvan')
+        else:
+            sec.append(f'COALESCE("{c_unvan}", \'\') AS Unvan')
     for k in (c_grubu, c_tel, c_ilce, c_il):
         if k:
             sec.append(f'COALESCE("{k}", \'\') AS "{k}"')
@@ -326,6 +315,11 @@ def _cari_haritasini_yukle(conn: sqlite3.Connection) -> tuple[dict[str, dict], d
             }
         if unvan and kod:
             unvan_to_kod[unvan.casefold()] = kod
+        if unvan:
+            cari_map[unvan.casefold()] = cari_map.get(
+                anahtar,
+                {"kod": kod, "unvan": unvan, "grup": "GENEL", "detay": detay, "bakiye": bakiye_val},
+            )
 
     return cari_map, unvan_to_kod
 
@@ -627,6 +621,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                 "net_bakiye": 0.0,
                 "son_tarih": h["tarih"],
                 "son_tur": h["tur"],
+                "son_kaynak": h["kaynak"],
                 "son_belge_no": h["fis_no"],
                 "son_aciklama": h["aciklama"],
                 "son_vade": h["vade"],
@@ -645,6 +640,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
         if (h["tarih"] or date.min) >= (son_t or date.min):
             firma_ozet[fk]["son_tarih"] = h["tarih"]
             firma_ozet[fk]["son_tur"] = h["tur"]
+            firma_ozet[fk]["son_kaynak"] = h["kaynak"]
             firma_ozet[fk]["son_belge_no"] = h["fis_no"]
             firma_ozet[fk]["son_aciklama"] = h["aciklama"]
             firma_ozet[fk]["son_vade"] = h["vade"]
@@ -669,6 +665,17 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
             }
         )
 
+    for fk, ozet in firma_ozet.items():
+        row = cari_map.get(fk, {})
+        if row:
+            kayitli = round(_safe_float(row.get("bakiye"), 0.0), 2)
+            hesaplanan = round(ozet["net_bakiye"], 2)
+            ozet["kayitli_bakiye"] = kayitli
+            ozet["bakiye_farki"] = round(kayitli - hesaplanan, 2)
+        else:
+            ozet["kayitli_bakiye"] = None
+            ozet["bakiye_farki"] = None
+
     hareketler_gosterim = sorted(
         hareketler,
         key=lambda x: (
@@ -686,9 +693,14 @@ def _inject_styles():
         <style>
         .cr-kpi-grid {
             display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 8px;
             margin: 8px 0 12px 0;
+        }
+        @media (max-width: 768px) {
+            .cr-kpi-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
         }
         .cr-kpi {
             background: #ffffff;
@@ -697,6 +709,7 @@ def _inject_styles():
             padding: 10px 8px;
             text-align: center;
             box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+            min-width: 0;
         }
         .cr-kpi-lbl {
             font-size: 11px;
@@ -708,6 +721,13 @@ def _inject_styles():
             font-size: 13px;
             font-weight: 800;
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .cr-kpi-sub {
+            font-size: 10px;
+            font-weight: 600;
+            color: #64748b;
+            margin-top: 2px;
             white-space: nowrap;
         }
         .cr-borc { color: #dc2626; }
@@ -930,6 +950,17 @@ def cari_raporlarim_bileseni():
             st.caption(f"Tablo satır sayıları → {ozet_satir}")
         return
 
+    uyusmayanlar = [
+        x for x in firma_ozet.values()
+        if x.get("bakiye_farki") is not None and abs(x["bakiye_farki"]) > 0.01
+    ]
+    if uyusmayanlar:
+        st.warning(
+            f"{len(uyusmayanlar)} caride kayıtlı bakiye ile belgelerden hesaplanan "
+            "bakiye farklı. Açılış bakiyesi veya eski kayıtlar kontrol edilmeli. "
+            "Rapor hiçbir bakiyeyi otomatik değiştirmez."
+        )
+
     sirali_firmalar = sorted(firma_ozet.values(), key=lambda x: x["unvan"].casefold())
     firma_listesi = ["Tüm Cariler"] + [
         f"{v['unvan']} ({v['cari_kod']})" if v["cari_kod"] else v["unvan"]
@@ -1032,6 +1063,7 @@ def cari_raporlarim_bileseni():
         for ch in cari_uygun_hareketler:
             filtrelenmis_hareketler.append(
                 {
+                    "kaynak": ch.get("kaynak", ""),
                     "unvan": f_info["unvan"],
                     "cari_kod": f_info["cari_kod"],
                     "fis_no": ch["belge_no"],
@@ -1045,24 +1077,65 @@ def cari_raporlarim_bileseni():
                 }
             )
 
-    toplam_borc = sum(x["borc"] for x in filtrelenmis_hareketler)
-    toplam_alacak = sum(x["alacak"] for x in filtrelenmis_hareketler)
-    net_fark = toplam_alacak - toplam_borc
+    def _tutar_buyuklugu(kayit: dict) -> float:
+        b = _safe_float(kayit.get("borc"), 0.0)
+        a = _safe_float(kayit.get("alacak"), 0.0)
+        return b if b > 0 else a
+
+    alis_toplam = 0.0
+    satis_toplam = 0.0
+    tahsilat_toplam = 0.0
+    odeme_toplam = 0.0
+
+    for x in filtrelenmis_hareketler:
+        kay = str(x.get("kaynak") or "").strip().casefold()
+        tur = str(x.get("tur") or "").strip().casefold()
+        fis = str(x.get("fis_no") or "").strip().upper()
+        tutar = _tutar_buyuklugu(x)
+
+        if kay in ("alis_faturalari", "stok_giris_belgeleri") or fis.startswith("ALS-") or any(
+            k in tur for k in ("alış", "alis", "stok giriş", "stok giris")
+        ):
+            alis_toplam += tutar
+        elif _satis_hareketi_mi(tur, fis, kay):
+            satis_toplam += tutar
+        elif kay == "tahsilatlar" or fis.startswith("THS-") or "tahsilat" in tur:
+            tahsilat_toplam += tutar
+        elif kay == "odemeler" or fis.startswith("ODM-") or any(k in tur for k in ("ödeme", "odeme")):
+            odeme_toplam += tutar
+        elif kay == "kasa_hareketleri" or "kasa" in tur:
+            if any(k in tur for k in ("çıkış", "cikis", "ödeme", "odeme", "gider")):
+                odeme_toplam += tutar
+            else:
+                tahsilat_toplam += tutar
+        else:
+            alis_toplam += _safe_float(x.get("borc"), 0.0)
+            satis_toplam += _safe_float(x.get("alacak"), 0.0)
+
+    tahsilat_odeme_toplam = tahsilat_toplam + odeme_toplam
+    # Ticari + nakit akışı net farkı: (Satış + Tahsilat) - (Alış + Ödeme)
+    net_fark = (satis_toplam + tahsilat_toplam) - (alis_toplam + odeme_toplam)
+    net_renk_sinif = "cr-alacak" if net_fark >= 0 else "cr-borc"
 
     st.markdown(
         f"""
         <div class="cr-kpi-grid">
             <div class="cr-kpi">
-                <div class="cr-kpi-lbl">Toplam Borç</div>
-                <div class="cr-kpi-val cr-borc">{_fmt_tl(toplam_borc)}</div>
+                <div class="cr-kpi-lbl">Alış Toplam</div>
+                <div class="cr-kpi-val cr-borc">{_fmt_tl(alis_toplam)}</div>
             </div>
             <div class="cr-kpi">
-                <div class="cr-kpi-lbl">Ödenen / Düşülen</div>
-                <div class="cr-kpi-val cr-alacak">{_fmt_tl(toplam_alacak)}</div>
+                <div class="cr-kpi-lbl">Satış Toplam</div>
+                <div class="cr-kpi-val cr-alacak">{_fmt_tl(satis_toplam)}</div>
+            </div>
+            <div class="cr-kpi">
+                <div class="cr-kpi-lbl">Tahsilat / Ödeme</div>
+                <div class="cr-kpi-val cr-net">{_fmt_tl(tahsilat_odeme_toplam)}</div>
+                <div class="cr-kpi-sub">T: {_fmt_sayi(tahsilat_toplam)} · Ö: {_fmt_sayi(odeme_toplam)}</div>
             </div>
             <div class="cr-kpi">
                 <div class="cr-kpi-lbl">Net Fark</div>
-                <div class="cr-kpi-val cr-net">{_fmt_tl(net_fark)}</div>
+                <div class="cr-kpi-val {net_renk_sinif}">{_fmt_tl(net_fark)}</div>
             </div>
         </div>
         """,
@@ -1104,8 +1177,14 @@ def cari_raporlarim_bileseni():
 
             son_b = f_item["son_borc"]
             son_a = f_item["son_alacak"]
+            son_satis_mi = _satis_hareketi_mi(
+                f_item.get("son_tur", ""),
+                f_item.get("son_belge_no", ""),
+                f_item.get("son_kaynak", ""),
+            )
             if son_a > 0 and son_b == 0:
-                yon_html = f"<span class='cr-yon-alacak'>▲ Ödenen: {_fmt_tl(son_a)}</span>"
+                etiket = "Satış" if son_satis_mi else "Ödenen"
+                yon_html = f"<span class='cr-yon-alacak'>▲ {etiket}: {_fmt_tl(son_a)}</span>"
             elif son_b > 0 and son_a == 0:
                 yon_html = f"<span class='cr-yon-borc'>▼ Borç: {_fmt_tl(son_b)}</span>"
             else:
@@ -1124,7 +1203,17 @@ def cari_raporlarim_bileseni():
                 borc_mi = ch["borc"] > 0
                 hs_sinif = "cr-hs-borc" if borc_mi else "cr-hs-dusulen"
                 tutar_sinif = "cr-hs-tutar-borc" if borc_mi else "cr-hs-tutar-dusulen"
-                tutar_metin = f"Borç: {_fmt_tl(ch['borc'])}" if borc_mi else f"Ödenen: {_fmt_tl(ch['alacak'])}"
+                ch_satis_mi = _satis_hareketi_mi(
+                    ch.get("tur", ""),
+                    ch.get("belge_no", ""),
+                    ch.get("kaynak", ""),
+                )
+                if borc_mi:
+                    tutar_metin = f"Borç: {_fmt_tl(ch['borc'])}"
+                elif ch_satis_mi:
+                    tutar_metin = f"Satış: {_fmt_tl(ch['alacak'])}"
+                else:
+                    tutar_metin = f"Ödenen: {_fmt_tl(ch['alacak'])}"
 
                 ekstra_bilgi = []
                 if ch.get("vade"):
@@ -1159,7 +1248,7 @@ def cari_raporlarim_bileseni():
                 f"<div class='cr-ekstre-baslik'>{html.escape(str(f_item['unvan']))} — Detaylı Ekstre ({f_item['hareket_sayisi']} işlem)</div>"
                 f"<div class='cr-ekstre-3'>"
                 f"<div><div class='cr-ekstre-lbl'>Toplam Borç</div><div class='cr-ekstre-val cr-borc'>{_fmt_tl(f_item['borc'])}</div></div>"
-                f"<div><div class='cr-ekstre-lbl'>Toplam Ödenen </div><div class='cr-ekstre-val cr-alacak'>{_fmt_tl(f_item['alacak'])}</div></div>"
+                f"<div><div class='cr-ekstre-lbl'>Alacak / Ödenen</div><div class='cr-ekstre-val cr-alacak'>{_fmt_tl(f_item['alacak'])}</div></div>"
                 f"<div><div class='cr-ekstre-lbl'>Kalan Bakiye</div><div class='cr-ekstre-val cr-net'>{html.escape(_fmt_bakiye_etiket(net_firma))}</div></div>"
                 f"</div>"
                 f"</div>"
@@ -1191,6 +1280,7 @@ def cari_raporlarim_bileseni():
             )
 
             st.markdown(kart_tam_html, unsafe_allow_html=True)
+
     csv_buf = io.StringIO()
     writer = csv.writer(csv_buf, delimiter=";")
     writer.writerow(["Unvan", "Cari Kodu", "Belge No", "Tarih", "Islem Turu", "Borc", "Dusulen", "Bakiye", "B/A", "Aciklama"])
