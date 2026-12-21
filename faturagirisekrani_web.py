@@ -832,5 +832,8 @@ def main():
                 )
 
 
+def fatura_giris_ekrani_bileseni():
+    main()
+
 if __name__ == "__main__":
     main()
