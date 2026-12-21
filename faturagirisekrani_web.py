@@ -2,6 +2,7 @@ import os
 import re
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime
 import streamlit as st
 from PIL import Image
@@ -14,6 +15,11 @@ try:
 except ImportError:
     psycopg = None
     dict_row = None
+
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:
+    ConnectionPool = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "stok_takip.db")
@@ -72,14 +78,50 @@ def q_sql(sql: str) -> str:
     return sql
 
 
-def get_connection():
+@st.cache_resource
+def get_pg_pool():
+    url = get_database_url()
+    if ConnectionPool is not None and url:
+        return ConnectionPool(
+            url,
+            min_size=1,
+            max_size=5,
+            kwargs={"row_factory": dict_row, "prepare_threshold": None},
+        )
+    return None
+
+
+@contextmanager
+def get_db_cursor(commit=False):
     if is_postgres():
         if psycopg is None:
             raise RuntimeError("psycopg paketi yüklü değil. requirements.txt içine psycopg[binary] ekleyin.")
-        return psycopg.connect(get_database_url(), row_factory=dict_row)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+        pool = get_pg_pool()
+        if pool is not None:
+            with pool.connection() as conn:
+                with conn.cursor() as cur:
+                    yield cur
+                if commit:
+                    conn.commit()
+        else:
+            conn = psycopg.connect(get_database_url(), row_factory=dict_row, prepare_threshold=None)
+            try:
+                with conn.cursor() as cur:
+                    yield cur
+                if commit:
+                    conn.commit()
+            finally:
+                conn.close()
+    else:
+        conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            cur = conn.cursor()
+            yield cur
+            if commit:
+                conn.commit()
+        finally:
+            conn.close()
 
 
 def ensure_columns(cur, table_name, expected_cols):
@@ -102,203 +144,200 @@ def ensure_columns(cur, table_name, expected_cols):
             cur.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
 
 
+@st.cache_resource
 def init_db():
-    conn = get_connection()
-    cur = conn.cursor()
+    with get_db_cursor(commit=True) as cur:
+        if is_postgres():
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cariler (
+                    id SERIAL PRIMARY KEY,
+                    cari_kodu TEXT UNIQUE,
+                    unvan TEXT NOT NULL,
+                    grup TEXT DEFAULT 'Tedarikçi',
+                    vergi_dairesi TEXT,
+                    vergi_no TEXT,
+                    telefon TEXT,
+                    il TEXT,
+                    ilce TEXT,
+                    adres TEXT,
+                    bakiye DOUBLE PRECISION DEFAULT 0.0
+                )
+                """
+            )
+            ensure_columns(
+                cur,
+                "cariler",
+                {
+                    "cari_kodu": "TEXT",
+                    "grup": "TEXT DEFAULT 'Tedarikçi'",
+                    "vergi_dairesi": "TEXT",
+                    "vergi_no": "TEXT",
+                    "telefon": "TEXT",
+                    "il": "TEXT",
+                    "ilce": "TEXT",
+                    "adres": "TEXT",
+                    "bakiye": "DOUBLE PRECISION DEFAULT 0.0",
+                },
+            )
 
-    if is_postgres():
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS cariler (
-                id SERIAL PRIMARY KEY,
-                cari_kodu TEXT UNIQUE,
-                unvan TEXT NOT NULL,
-                grup TEXT DEFAULT 'Tedarikçi',
-                vergi_dairesi TEXT,
-                vergi_no TEXT,
-                telefon TEXT,
-                il TEXT,
-                ilce TEXT,
-                adres TEXT,
-                bakiye DOUBLE PRECISION DEFAULT 0.0
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stok_kartlari (
+                    id SERIAL PRIMARY KEY,
+                    stok_kodu TEXT UNIQUE,
+                    stok_adi TEXT NOT NULL,
+                    birim TEXT DEFAULT 'm²',
+                    stok_turu TEXT DEFAULT 'Plaka',
+                    miktar DOUBLE PRECISION DEFAULT 0.0,
+                    alis_fiyati DOUBLE PRECISION DEFAULT 0.0,
+                    satis_fiyati DOUBLE PRECISION DEFAULT 0.0
+                )
+                """
             )
-            """
-        )
-        ensure_columns(
-            cur,
-            "cariler",
-            {
-                "cari_kodu": "TEXT",
-                "grup": "TEXT DEFAULT 'Tedarikçi'",
-                "vergi_dairesi": "TEXT",
-                "vergi_no": "TEXT",
-                "telefon": "TEXT",
-                "il": "TEXT",
-                "ilce": "TEXT",
-                "adres": "TEXT",
-                "bakiye": "DOUBLE PRECISION DEFAULT 0.0",
-            },
-        )
+            ensure_columns(
+                cur,
+                "stok_kartlari",
+                {
+                    "stok_kodu": "TEXT",
+                    "birim": "TEXT DEFAULT 'm²'",
+                    "stok_turu": "TEXT DEFAULT 'Plaka'",
+                    "miktar": "DOUBLE PRECISION DEFAULT 0.0",
+                    "alis_fiyati": "DOUBLE PRECISION DEFAULT 0.0",
+                    "satis_fiyati": "DOUBLE PRECISION DEFAULT 0.0",
+                },
+            )
 
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stok_kartlari (
-                id SERIAL PRIMARY KEY,
-                stok_kodu TEXT UNIQUE,
-                stok_adi TEXT NOT NULL,
-                birim TEXT DEFAULT 'm²',
-                stok_turu TEXT DEFAULT 'Plaka',
-                miktar DOUBLE PRECISION DEFAULT 0.0,
-                alis_fiyati DOUBLE PRECISION DEFAULT 0.0,
-                satis_fiyati DOUBLE PRECISION DEFAULT 0.0
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stok_giris_belgeleri (
+                    id SERIAL PRIMARY KEY,
+                    belge_no TEXT UNIQUE NOT NULL,
+                    belge_turu TEXT DEFAULT 'Alış Faturası',
+                    islem_tarihi TEXT NOT NULL,
+                    vade_tarihi TEXT,
+                    cari_id INTEGER,
+                    cari_unvan TEXT,
+                    ara_toplam DOUBLE PRECISION DEFAULT 0.0,
+                    kdv_orani DOUBLE PRECISION DEFAULT 0.0,
+                    kdv_tutari DOUBLE PRECISION DEFAULT 0.0,
+                    genel_toplam DOUBLE PRECISION DEFAULT 0.0,
+                    durum TEXT DEFAULT 'STOK İŞLENDİ',
+                    olusturma_zamani TEXT
+                )
+                """
             )
-            """
-        )
-        ensure_columns(
-            cur,
-            "stok_kartlari",
-            {
-                "stok_kodu": "TEXT",
-                "birim": "TEXT DEFAULT 'm²'",
-                "stok_turu": "TEXT DEFAULT 'Plaka'",
-                "miktar": "DOUBLE PRECISION DEFAULT 0.0",
-                "alis_fiyati": "DOUBLE PRECISION DEFAULT 0.0",
-                "satis_fiyati": "DOUBLE PRECISION DEFAULT 0.0",
-            },
-        )
+            ensure_columns(
+                cur,
+                "stok_giris_belgeleri",
+                {
+                    "belge_turu": "TEXT DEFAULT 'Alış Faturası'",
+                    "vade_tarihi": "TEXT",
+                    "cari_id": "INTEGER",
+                    "cari_unvan": "TEXT",
+                    "ara_toplam": "DOUBLE PRECISION DEFAULT 0.0",
+                    "kdv_orani": "DOUBLE PRECISION DEFAULT 0.0",
+                    "kdv_tutari": "DOUBLE PRECISION DEFAULT 0.0",
+                    "genel_toplam": "DOUBLE PRECISION DEFAULT 0.0",
+                    "durum": "TEXT DEFAULT 'STOK İŞLENDİ'",
+                    "olusturma_zamani": "TEXT",
+                },
+            )
 
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stok_giris_belgeleri (
-                id SERIAL PRIMARY KEY,
-                belge_no TEXT UNIQUE NOT NULL,
-                belge_turu TEXT DEFAULT 'Alış Faturası',
-                islem_tarihi TEXT NOT NULL,
-                vade_tarihi TEXT,
-                cari_id INTEGER,
-                cari_unvan TEXT,
-                ara_toplam DOUBLE PRECISION DEFAULT 0.0,
-                kdv_orani DOUBLE PRECISION DEFAULT 0.0,
-                kdv_tutari DOUBLE PRECISION DEFAULT 0.0,
-                genel_toplam DOUBLE PRECISION DEFAULT 0.0,
-                durum TEXT DEFAULT 'STOK İŞLENDİ',
-                olusturma_zamani TEXT
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stok_giris_kalemleri (
+                    id SERIAL PRIMARY KEY,
+                    belge_id INTEGER NOT NULL,
+                    stok_id INTEGER,
+                    stok_kodu TEXT,
+                    stok_adi TEXT NOT NULL,
+                    birim TEXT DEFAULT 'm²',
+                    miktar DOUBLE PRECISION NOT NULL,
+                    birim_fiyat DOUBLE PRECISION NOT NULL,
+                    tutar DOUBLE PRECISION NOT NULL
+                )
+                """
             )
-            """
-        )
-        ensure_columns(
-            cur,
-            "stok_giris_belgeleri",
-            {
-                "belge_turu": "TEXT DEFAULT 'Alış Faturası'",
-                "vade_tarihi": "TEXT",
-                "cari_id": "INTEGER",
-                "cari_unvan": "TEXT",
-                "ara_toplam": "DOUBLE PRECISION DEFAULT 0.0",
-                "kdv_orani": "DOUBLE PRECISION DEFAULT 0.0",
-                "kdv_tutari": "DOUBLE PRECISION DEFAULT 0.0",
-                "genel_toplam": "DOUBLE PRECISION DEFAULT 0.0",
-                "durum": "TEXT DEFAULT 'STOK İŞLENDİ'",
-                "olusturma_zamani": "TEXT",
-            },
-        )
-
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stok_giris_kalemleri (
-                id SERIAL PRIMARY KEY,
-                belge_id INTEGER NOT NULL,
-                stok_id INTEGER,
-                stok_kodu TEXT,
-                stok_adi TEXT NOT NULL,
-                birim TEXT DEFAULT 'm²',
-                miktar DOUBLE PRECISION NOT NULL,
-                birim_fiyat DOUBLE PRECISION NOT NULL,
-                tutar DOUBLE PRECISION NOT NULL
+            ensure_columns(
+                cur,
+                "stok_giris_kalemleri",
+                {
+                    "stok_id": "INTEGER",
+                    "stok_kodu": "TEXT",
+                    "birim": "TEXT DEFAULT 'm²'",
+                    "miktar": "DOUBLE PRECISION DEFAULT 0.0",
+                    "birim_fiyat": "DOUBLE PRECISION DEFAULT 0.0",
+                    "tutar": "DOUBLE PRECISION DEFAULT 0.0",
+                },
             )
-            """
-        )
-        ensure_columns(
-            cur,
-            "stok_giris_kalemleri",
-            {
-                "stok_id": "INTEGER",
-                "stok_kodu": "TEXT",
-                "birim": "TEXT DEFAULT 'm²'",
-                "miktar": "DOUBLE PRECISION DEFAULT 0.0",
-                "birim_fiyat": "DOUBLE PRECISION DEFAULT 0.0",
-                "tutar": "DOUBLE PRECISION DEFAULT 0.0",
-            },
-        )
-    else:
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS cariler (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                cari_kodu TEXT UNIQUE,
-                unvan TEXT NOT NULL,
-                grup TEXT DEFAULT 'Tedarikçi',
-                vergi_dairesi TEXT,
-                vergi_no TEXT,
-                telefon TEXT,
-                il TEXT,
-                ilce TEXT,
-                adres TEXT,
-                bakiye REAL DEFAULT 0.0
+        else:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cariler (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    cari_kodu TEXT UNIQUE,
+                    unvan TEXT NOT NULL,
+                    grup TEXT DEFAULT 'Tedarikçi',
+                    vergi_dairesi TEXT,
+                    vergi_no TEXT,
+                    telefon TEXT,
+                    il TEXT,
+                    ilce TEXT,
+                    adres TEXT,
+                    bakiye REAL DEFAULT 0.0
+                )
+                """
             )
-            """
-        )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stok_kartlari (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                stok_kodu TEXT UNIQUE,
-                stok_adi TEXT NOT NULL,
-                birim TEXT DEFAULT 'm²',
-                stok_turu TEXT DEFAULT 'Plaka',
-                miktar REAL DEFAULT 0.0,
-                alis_fiyati REAL DEFAULT 0.0,
-                satis_fiyati REAL DEFAULT 0.0
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stok_kartlari (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    stok_kodu TEXT UNIQUE,
+                    stok_adi TEXT NOT NULL,
+                    birim TEXT DEFAULT 'm²',
+                    stok_turu TEXT DEFAULT 'Plaka',
+                    miktar REAL DEFAULT 0.0,
+                    alis_fiyati REAL DEFAULT 0.0,
+                    satis_fiyati REAL DEFAULT 0.0
+                )
+                """
             )
-            """
-        )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stok_giris_belgeleri (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                belge_no TEXT UNIQUE NOT NULL,
-                belge_turu TEXT DEFAULT 'Alış Faturası',
-                islem_tarihi TEXT NOT NULL,
-                vade_tarihi TEXT,
-                cari_id INTEGER,
-                cari_unvan TEXT,
-                ara_toplam REAL DEFAULT 0.0,
-                kdv_orani REAL DEFAULT 0.0,
-                kdv_tutari REAL DEFAULT 0.0,
-                genel_toplam REAL DEFAULT 0.0,
-                durum TEXT DEFAULT 'STOK İŞLENDİ',
-                olusturma_zamani TEXT
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stok_giris_belgeleri (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    belge_no TEXT UNIQUE NOT NULL,
+                    belge_turu TEXT DEFAULT 'Alış Faturası',
+                    islem_tarihi TEXT NOT NULL,
+                    vade_tarihi TEXT,
+                    cari_id INTEGER,
+                    cari_unvan TEXT,
+                    ara_toplam REAL DEFAULT 0.0,
+                    kdv_orani REAL DEFAULT 0.0,
+                    kdv_tutari REAL DEFAULT 0.0,
+                    genel_toplam REAL DEFAULT 0.0,
+                    durum TEXT DEFAULT 'STOK İŞLENDİ',
+                    olusturma_zamani TEXT
+                )
+                """
             )
-            """
-        )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stok_giris_kalemleri (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                belge_id INTEGER NOT NULL,
-                stok_id INTEGER,
-                stok_kodu TEXT,
-                stok_adi TEXT NOT NULL,
-                birim TEXT DEFAULT 'm²',
-                miktar REAL NOT NULL,
-                birim_fiyat REAL NOT NULL,
-                tutar REAL NOT NULL
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stok_giris_kalemleri (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    belge_id INTEGER NOT NULL,
+                    stok_id INTEGER,
+                    stok_kodu TEXT,
+                    stok_adi TEXT NOT NULL,
+                    birim TEXT DEFAULT 'm²',
+                    miktar REAL NOT NULL,
+                    birim_fiyat REAL NOT NULL,
+                    tutar REAL NOT NULL
+                )
+                """
             )
-            """
-        )
-
-    conn.commit()
-    conn.close()
+    return True
 
 
 def format_tr(val):
@@ -370,17 +409,16 @@ def tarih_metni_parse(tarih_str: str) -> date:
     return date.today()
 
 
+@st.cache_data(ttl=300)
 def yeni_belge_no_uret():
-    conn = get_connection()
-    cur = conn.cursor()
     yil = datetime.now().year
     prefix = f"ALS-{yil}-"
-    cur.execute(
-        q_sql("SELECT belge_no FROM stok_giris_belgeleri WHERE belge_no LIKE ? ORDER BY id DESC LIMIT 1"),
-        (f"{prefix}%",),
-    )
-    row = cur.fetchone()
-    conn.close()
+    with get_db_cursor() as cur:
+        cur.execute(
+            q_sql("SELECT belge_no FROM stok_giris_belgeleri WHERE belge_no LIKE ? ORDER BY id DESC LIMIT 1"),
+            (f"{prefix}%",),
+        )
+        row = cur.fetchone()
     if row and row["belge_no"]:
         try:
             son_no = int(row["belge_no"].split("-")[-1])
@@ -390,32 +428,31 @@ def yeni_belge_no_uret():
     return f"{prefix}0001"
 
 
+@st.cache_data(ttl=300)
 def verileri_ve_ozeti_getir():
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT id, cari_kodu, unvan, bakiye FROM cariler ORDER BY unvan ASC")
-    cariler = [dict(r) for r in cur.fetchall()]
+    with get_db_cursor() as cur:
+        cur.execute("SELECT id, cari_kodu, unvan, bakiye FROM cariler ORDER BY unvan ASC")
+        cariler = [dict(r) for r in cur.fetchall()]
 
-    cur.execute("SELECT id, stok_kodu, stok_adi, birim, miktar, alis_fiyati FROM stok_kartlari ORDER BY stok_adi ASC")
-    stoklar = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT id, stok_kodu, stok_adi, birim, miktar, alis_fiyati FROM stok_kartlari ORDER BY stok_adi ASC")
+        stoklar = [dict(r) for r in cur.fetchall()]
 
-    bugun_str = str(date.today())
-    cur.execute(
-        q_sql("SELECT COUNT(*) as adet, COALESCE(SUM(genel_toplam), 0) as toplam FROM stok_giris_belgeleri WHERE islem_tarihi = ?"),
-        (bugun_str,),
-    )
-    bugun_row = cur.fetchone()
-    bugun_adet = bugun_row["adet"] if bugun_row else 0
-    bugun_toplam = float(bugun_row["toplam"] or 0.0) if bugun_row else 0.0
+        bugun_str = str(date.today())
+        cur.execute(
+            q_sql("SELECT COUNT(*) as adet, COALESCE(SUM(genel_toplam), 0) as toplam FROM stok_giris_belgeleri WHERE islem_tarihi = ?"),
+            (bugun_str,),
+        )
+        bugun_row = cur.fetchone()
+        bugun_adet = bugun_row["adet"] if bugun_row else 0
+        bugun_toplam = float(bugun_row["toplam"] or 0.0) if bugun_row else 0.0
 
-    cur.execute("SELECT COUNT(*) as adet, COALESCE(SUM(genel_toplam), 0) as toplam FROM stok_giris_belgeleri")
-    genel_row = cur.fetchone()
-    toplam_belge = genel_row["adet"] if genel_row else 0
-    genel_toplam = float(genel_row["toplam"] or 0.0) if genel_row else 0.0
+        cur.execute("SELECT COUNT(*) as adet, COALESCE(SUM(genel_toplam), 0) as toplam FROM stok_giris_belgeleri")
+        genel_row = cur.fetchone()
+        toplam_belge = genel_row["adet"] if genel_row else 0
+        genel_toplam = float(genel_row["toplam"] or 0.0) if genel_row else 0.0
 
-    cur.execute("SELECT * FROM stok_giris_belgeleri ORDER BY id DESC LIMIT 40")
-    belgeler = [dict(r) for r in cur.fetchall()]
-    conn.close()
+        cur.execute("SELECT * FROM stok_giris_belgeleri ORDER BY id DESC LIMIT 40")
+        belgeler = [dict(r) for r in cur.fetchall()]
 
     ozet = {
         "bugun_adet": bugun_adet,
@@ -616,7 +653,6 @@ def formu_temizle_icerik():
 
 
 def state_baslat():
-    # Widget'lar çizilmeden ÖNCE bekleyen sıfırlama bayrağını işle (Streamlit session_state hatasını önler)
     if st.session_state.pop("sg_reset_pending", False):
         formu_temizle_icerik()
 
@@ -681,7 +717,7 @@ def ai_belge_analiz_et(img: Image.Image, cariler: list, stoklar: list):
             """
 
             response = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model="gemini-2.5-flash",
                 contents=[img, prompt],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
@@ -748,195 +784,183 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
     if not kalemler:
         return False, "En az bir ürün kalemi girmelisiniz."
 
-    conn = get_connection()
-    cur = conn.cursor()
     pg = is_postgres()
     try:
-        cari_temiz = baslik_harfleri_buyut(cari_unvan)
-        cur.execute(q_sql("SELECT id FROM cariler WHERE unvan = ?"), (cari_temiz,))
-        cari_row = cur.fetchone()
-        if cari_row:
-            cari_id = cari_row["id"]
-        else:
-            cur.execute("SELECT COUNT(*) as cnt FROM cariler")
-            cnt = cur.fetchone()["cnt"] + 1
-            cari_kodu = f"CR-{cnt:04d}"
+        with get_db_cursor(commit=True) as cur:
+            cari_temiz = baslik_harfleri_buyut(cari_unvan)
+            cur.execute(q_sql("SELECT id FROM cariler WHERE unvan = ?"), (cari_temiz,))
+            cari_row = cur.fetchone()
+            if cari_row:
+                cari_id = cari_row["id"]
+            else:
+                cur.execute("SELECT COUNT(*) as cnt FROM cariler")
+                cnt = cur.fetchone()["cnt"] + 1
+                cari_kodu = f"CR-{cnt:04d}"
+                if pg:
+                    cur.execute(
+                        "INSERT INTO cariler (cari_kodu, unvan, grup, bakiye) VALUES (%s, %s, 'Tedarikçi', 0.0) RETURNING id",
+                        (cari_kodu, cari_temiz),
+                    )
+                    cari_id = cur.fetchone()["id"]
+                else:
+                    cur.execute(
+                        "INSERT INTO cariler (cari_kodu, unvan, grup, bakiye) VALUES (?, ?, 'Tedarikçi', 0.0)",
+                        (cari_kodu, cari_temiz),
+                    )
+                    cari_id = cur.lastrowid
+
+            ara_toplam = sum(float(k["tutar"]) for k in kalemler)
+            kdv_tutari = round(ara_toplam * (float(kdv_orani) / 100.0), 2)
+            genel_toplam = round(ara_toplam + kdv_tutari, 2)
+            simdi_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
             if pg:
                 cur.execute(
-                    "INSERT INTO cariler (cari_kodu, unvan, grup, bakiye) VALUES (%s, %s, 'Tedarikçi', 0.0) RETURNING id",
-                    (cari_kodu, cari_temiz),
+                    """
+                    INSERT INTO stok_giris_belgeleri (
+                        belge_no, belge_turu, islem_tarihi, vade_tarihi,
+                        cari_id, cari_unvan, ara_toplam, kdv_orani,
+                        kdv_tutari, genel_toplam, durum, olusturma_zamani
+                    ) VALUES (%s, %s, %s, NULL, %s, %s, %s, %s, %s, %s, 'STOK İŞLENDİ', %s)
+                    RETURNING id
+                    """,
+                    (
+                        belge_no.strip(),
+                        belge_turu,
+                        str(islem_tarihi),
+                        cari_id,
+                        cari_temiz,
+                        ara_toplam,
+                        float(kdv_orani),
+                        kdv_tutari,
+                        genel_toplam,
+                        simdi_str,
+                    ),
                 )
-                cari_id = cur.fetchone()["id"]
+                belge_id = cur.fetchone()["id"]
             else:
                 cur.execute(
-                    "INSERT INTO cariler (cari_kodu, unvan, grup, bakiye) VALUES (?, ?, 'Tedarikçi', 0.0)",
-                    (cari_kodu, cari_temiz),
+                    """
+                    INSERT INTO stok_giris_belgeleri (
+                        belge_no, belge_turu, islem_tarihi, vade_tarihi,
+                        cari_id, cari_unvan, ara_toplam, kdv_orani,
+                        kdv_tutari, genel_toplam, durum, olusturma_zamani
+                    ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 'STOK İŞLENDİ', ?)
+                    """,
+                    (
+                        belge_no.strip(),
+                        belge_turu,
+                        str(islem_tarihi),
+                        cari_id,
+                        cari_temiz,
+                        ara_toplam,
+                        float(kdv_orani),
+                        kdv_tutari,
+                        genel_toplam,
+                        simdi_str,
+                    ),
                 )
-                cari_id = cur.lastrowid
+                belge_id = cur.lastrowid
 
-        ara_toplam = sum(float(k["tutar"]) for k in kalemler)
-        kdv_tutari = round(ara_toplam * (float(kdv_orani) / 100.0), 2)
-        genel_toplam = round(ara_toplam + kdv_tutari, 2)
-        simdi_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            for k in kalemler:
+                stok_ad = baslik_harfleri_buyut(k["stok_adi"])
+                birim = normalize_birim(k["birim"])
+                miktar = float(k["miktar"])
+                fiyat = float(k["birim_fiyat"])
+                tutar = float(k["tutar"])
 
-        if pg:
-            cur.execute(
-                """
-                INSERT INTO stok_giris_belgeleri (
-                    belge_no, belge_turu, islem_tarihi, vade_tarihi,
-                    cari_id, cari_unvan, ara_toplam, kdv_orani,
-                    kdv_tutari, genel_toplam, durum, olusturma_zamani
-                ) VALUES (%s, %s, %s, NULL, %s, %s, %s, %s, %s, %s, 'STOK İŞLENDİ', %s)
-                RETURNING id
-                """,
-                (
-                    belge_no.strip(),
-                    belge_turu,
-                    str(islem_tarihi),
-                    cari_id,
-                    cari_temiz,
-                    ara_toplam,
-                    float(kdv_orani),
-                    kdv_tutari,
-                    genel_toplam,
-                    simdi_str,
-                ),
-            )
-            belge_id = cur.fetchone()["id"]
-        else:
-            cur.execute(
-                """
-                INSERT INTO stok_giris_belgeleri (
-                    belge_no, belge_turu, islem_tarihi, vade_tarihi,
-                    cari_id, cari_unvan, ara_toplam, kdv_orani,
-                    kdv_tutari, genel_toplam, durum, olusturma_zamani
-                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 'STOK İŞLENDİ', ?)
-                """,
-                (
-                    belge_no.strip(),
-                    belge_turu,
-                    str(islem_tarihi),
-                    cari_id,
-                    cari_temiz,
-                    ara_toplam,
-                    float(kdv_orani),
-                    kdv_tutari,
-                    genel_toplam,
-                    simdi_str,
-                ),
-            )
-            belge_id = cur.lastrowid
+                cur.execute(q_sql("SELECT id, stok_kodu FROM stok_kartlari WHERE stok_adi = ?"), (stok_ad,))
+                stok_row = cur.fetchone()
+                if stok_row:
+                    stok_id = stok_row["id"]
+                    stok_kodu = stok_row["stok_kodu"]
+                    cur.execute(
+                        q_sql(
+                            """
+                            UPDATE stok_kartlari
+                            SET miktar = COALESCE(miktar, 0) + ?,
+                                alis_fiyati = ?
+                            WHERE id = ?
+                            """
+                        ),
+                        (miktar, fiyat, stok_id),
+                    )
+                else:
+                    cur.execute("SELECT COUNT(*) as cnt FROM stok_kartlari")
+                    scnt = cur.fetchone()["cnt"] + 1
+                    stok_kodu = f"STK-{scnt:04d}"
+                    if pg:
+                        cur.execute(
+                            """
+                            INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, miktar, alis_fiyati)
+                            VALUES (%s, %s, %s, %s, %s) RETURNING id
+                            """,
+                            (stok_kodu, stok_ad, birim, miktar, fiyat),
+                        )
+                        stok_id = cur.fetchone()["id"]
+                    else:
+                        cur.execute(
+                            """
+                            INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, miktar, alis_fiyati)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (stok_kodu, stok_ad, birim, miktar, fiyat),
+                        )
+                        stok_id = cur.lastrowid
 
-        for k in kalemler:
-            stok_ad = baslik_harfleri_buyut(k["stok_adi"])
-            birim = normalize_birim(k["birim"])
-            miktar = float(k["miktar"])
-            fiyat = float(k["birim_fiyat"])
-            tutar = float(k["tutar"])
-
-            cur.execute(q_sql("SELECT id, stok_kodu FROM stok_kartlari WHERE stok_adi = ?"), (stok_ad,))
-            stok_row = cur.fetchone()
-            if stok_row:
-                stok_id = stok_row["id"]
-                stok_kodu = stok_row["stok_kodu"]
                 cur.execute(
                     q_sql(
                         """
-                        UPDATE stok_kartlari
-                        SET miktar = COALESCE(miktar, 0) + ?,
-                            alis_fiyati = ?
-                        WHERE id = ?
+                        INSERT INTO stok_giris_kalemleri (
+                            belge_id, stok_id, stok_kodu, stok_adi, birim, miktar, birim_fiyat, tutar
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """
                     ),
-                    (miktar, fiyat, stok_id),
+                    (belge_id, stok_id, stok_kodu, stok_ad, birim, miktar, fiyat, tutar),
                 )
-            else:
-                cur.execute("SELECT COUNT(*) as cnt FROM stok_kartlari")
-                scnt = cur.fetchone()["cnt"] + 1
-                stok_kodu = f"STK-{scnt:04d}"
-                if pg:
-                    cur.execute(
-                        """
-                        INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, miktar, alis_fiyati, satis_fiyati)
-                        VALUES (%s, %s, %s, %s, %s, 0.0)
-                        RETURNING id
-                        """,
-                        (stok_kodu, stok_ad, birim, miktar, fiyat),
-                    )
-                    stok_id = cur.fetchone()["id"]
-                else:
-                    cur.execute(
-                        """
-                        INSERT INTO stok_kartlari (stok_kodu, stok_adi, birim, miktar, alis_fiyati, satis_fiyati)
-                        VALUES (?, ?, ?, ?, ?, 0.0)
-                        """,
-                        (stok_kodu, stok_ad, birim, miktar, fiyat),
-                    )
-                    stok_id = cur.lastrowid
 
             cur.execute(
-                q_sql(
-                    """
-                    INSERT INTO stok_giris_kalemleri (
-                        belge_id, stok_id, stok_kodu, stok_adi, birim, miktar, birim_fiyat, tutar
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """
-                ),
-                (belge_id, stok_id, stok_kodu, stok_ad, birim, miktar, fiyat, tutar),
+                q_sql("UPDATE cariler SET bakiye = COALESCE(bakiye, 0) + ? WHERE id = ?"),
+                (genel_toplam, cari_id),
             )
 
-        cur.execute(
-            q_sql("UPDATE cariler SET bakiye = COALESCE(bakiye, 0) + ? WHERE id = ?"),
-            (genel_toplam, cari_id),
-        )
-
-        conn.commit()
-        return True, f"Belge ({belge_no}) kaydedildi."
-    except Exception as exc:
-        conn.rollback()
-        err_msg = str(exc)
-        if "unique" in err_msg.lower() or "duplicate" in err_msg.lower():
-            return False, "Bu belge numarası zaten kayıtlı!"
-        return False, f"Kayıt hatası: {exc}"
-    finally:
-        conn.close()
+        st.cache_data.clear()
+        return True, f"{belge_no} numaralı belge başarıyla kaydedildi."
+    except Exception as e:
+        return False, f"Kayıt hatası: {e}"
 
 
-def fatura_giris_ekrani_bileseni():
+def stok_giris_sayfasi():
     init_db()
     mobil_css_yukle()
     state_baslat()
     cariler, stoklar, belgeler, ozet = verileri_ve_ozeti_getir()
 
-    if st.session_state.get("sg_kayit_mesaji"):
-        st.toast(st.session_state.pop("sg_kayit_mesaji"), icon="✅")
-
-    # 1. ÜST ÖZET KARTI
     st.markdown(
         f"""
         <div class="alis-ozet-kart">
             <div class="alis-ozet-ust">
                 <div>
-                    <div class="alis-ozet-baslik">📥 Stok Giriş / Alış Faturası &amp; Fiş</div>
-                    <div class="alis-ozet-alt">Alış belgesi girişi, stok artışı ve tedarikçi hareketleri</div>
+                    <div class="alis-ozet-baslik">Alış Faturası & Stok Girişi</div>
+                    <div class="alis-ozet-alt">Tedarikçi alımları ve stok giriş hareketleri</div>
                 </div>
                 <div class="alis-rozet">
-                    <b>{ozet['toplam_belge']}</b>
                     Belge
+                    <b>{ozet['toplam_belge']}</b>
                 </div>
             </div>
             <div class="alis-metrik-grid">
                 <div class="alis-metrik-kutu">
-                    <div class="alis-metrik-etiket">Bugün Alış</div>
-                    <div class="alis-metrik-deger">₺ {format_tr(ozet['bugun_toplam'])}</div>
-                </div>
-                <div class="alis-metrik-kutu">
-                    <div class="alis-metrik-etiket">Belge Adedi</div>
+                    <div class="alis-metrik-etiket">Bugün Adet</div>
                     <div class="alis-metrik-deger">{ozet['bugun_adet']}</div>
                 </div>
                 <div class="alis-metrik-kutu">
-                    <div class="alis-metrik-etiket">Genel Toplam</div>
-                    <div class="alis-metrik-deger">₺ {format_tr(ozet['genel_toplam'])}</div>
+                    <div class="alis-metrik-etiket">Bugün Tutar</div>
+                    <div class="alis-metrik-deger">{format_tr(ozet['bugun_toplam'])} ₺</div>
+                </div>
+                <div class="alis-metrik-kutu">
+                    <div class="alis-metrik-etiket">Toplam Alış</div>
+                    <div class="alis-metrik-deger">{format_tr(ozet['genel_toplam'])} ₺</div>
                 </div>
             </div>
         </div>
@@ -944,131 +968,83 @@ def fatura_giris_ekrani_bileseni():
         unsafe_allow_html=True,
     )
 
-    # 2. BELGE BİLGİLERİ ŞERİDİ + KOMPAKT KAMERA & OTOMATİK NO BUTONLARI
-    s1, s2, s3 = st.columns([1.8, 1.1, 1.1])
-    with s1:
-        st.markdown(
-            '<div style="padding-top:6px; font-size:0.8rem; font-weight:700; color:#1e293b; white-space:nowrap;">📄 Belge Bilgileri</div>',
-            unsafe_allow_html=True,
-        )
-    with s2:
-        if st.button("📷 Tara", use_container_width=True, key="btn_ai_tara_toggle"):
+    c_ai, c_fat = st.columns([1.2, 1])
+    with c_ai:
+        if st.button("📷 Fatura / Fiş Tara (AI)", use_container_width=True):
             st.session_state["sg_ai_acik"] = not st.session_state["sg_ai_acik"]
-            st.rerun()
-    with s3:
-        if st.button("✨ Yeni No", use_container_width=True, key="btn_oto_no"):
-            st.session_state["sg_belge_no"] = yeni_belge_no_uret()
-            st.rerun()
+    with c_fat:
+        faturasiz = st.checkbox("Faturasız Giriş", key="sg_faturasiz")
 
-    # Sadece 📷 Tara butonuna basıldığında açılan kompakt tarama paneli
     if st.session_state.get("sg_ai_acik"):
-        with st.container(border=True):
-            gorsel = st.file_uploader(
-                "Fatura / Fiş Fotoğrafı Çek veya Seç",
-                type=["jpg", "jpeg", "png", "webp"],
-                key="sg_ai_file",
-            )
-            if gorsel is not None:
-                img = Image.open(gorsel)
-                c_ok, c_kapat = st.columns([2.5, 1])
-                with c_ok:
-                    if st.button("✨ Belgeyi Oku ve Doldur", type="primary", use_container_width=True):
-                        ai_belge_analiz_et(img, cariler, stoklar)
-                with c_kapat:
-                    if st.button("Kapat", use_container_width=True):
-                        st.session_state["sg_ai_acik"] = False
-                        st.rerun()
-
-    # 3. BAŞLIK VE FATURASIZ ALIŞ ANAHTARI
-    h_sol, h_sag = st.columns([1.15, 1])
-    with h_sol:
-        st.markdown(
-            '<div style="font-size:1.15rem; font-weight:800; color:#0f172a; padding-top:2px;">Stok Girişi</div>',
-            unsafe_allow_html=True,
+        yuklenen_dosya = st.file_uploader(
+            "Fatura veya fiş fotoğrafı seçin",
+            type=["png", "jpg", "jpeg", "webp"],
+            key="sg_ai_dosya",
         )
-    with h_sag:
-        faturasiz = st.toggle("Faturasız Alış", key="sg_faturasiz")
+        if yuklenen_dosya is not None:
+            img = Image.open(yuklenen_dosya)
+            if st.button("Belgeyi Oku ve Doldur", type="primary", use_container_width=True):
+                ai_belge_analiz_et(img, cariler, stoklar)
 
-    # 4. BELGE / FİŞ NO VE İŞLEM TARİHİ
-    c_no, c_tar = st.columns([1.1, 1])
-    with c_no:
-        st.text_input("Belge / Fiş No", key="sg_belge_no")
-    with c_tar:
-        st.date_input("İşlem Tarihi", key="sg_islem_tarihi", format="DD.MM.YYYY")
+    c1, c2 = st.columns(2)
+    with c1:
+        belge_no = st.text_input("Belge No", key="sg_belge_no")
+    with c2:
+        islem_tarihi = st.date_input("İşlem Tarihi", key="sg_islem_tarihi", format="DD.MM.YYYY")
 
-    # 5. TEDARİKÇİ / CARİ VE ÜRÜN ADI
-    c_cari, c_urun = st.columns([1, 1])
-    with c_cari:
-        st.text_input("Tedarikçi / Cari", key="sg_cari", placeholder="Firma adı...")
-    with c_urun:
-        st.text_input("Ürün Adı", key="sg_urun", placeholder="Ürün adı...")
+    cari_listesi = [c["unvan"] for c in cariler if c.get("unvan")]
+    if cari_listesi:
+        secilen_cari = st.selectbox(
+            "Kayıtlı Tedarikçi Seç (veya aşağıya yeni yaz)",
+            options=[""] + cari_listesi,
+            index=0,
+            key="sg_cari_sec",
+        )
+        if secilen_cari and st.session_state["sg_cari"] != secilen_cari:
+            st.session_state["sg_cari"] = secilen_cari
 
-    # Kayıtlı Cari / Stok Hızlı Seçim
-    with st.expander("🔍 Kayıtlı Cari veya Stok Kartından Seç", expanded=False):
-        sel_c1, sel_c2 = st.columns([1, 1])
-        with sel_c1:
-            sec_cari = st.selectbox("Kayıtlı Cari", [""] + [c["unvan"] for c in cariler], key="sg_sel_cari")
-            if sec_cari and sec_cari != st.session_state["sg_cari"]:
-                st.session_state["sg_cari"] = sec_cari
-                st.rerun()
-        with sel_c2:
-            sec_stok = st.selectbox("Kayıtlı Stok", [""] + [s["stok_adi"] for s in stoklar], key="sg_sel_stok")
-            if sec_stok and sec_stok != st.session_state["sg_urun"]:
-                st.session_state["sg_urun"] = sec_stok
-                for s in stoklar:
-                    if s["stok_adi"] == sec_stok:
-                        st.session_state["sg_birim"] = normalize_birim(s.get("birim", "m²"))
-                        if s.get("alis_fiyati"):
-                            st.session_state["sg_fiyat"] = sayiyi_metne_cevir(s["alis_fiyati"])
-                        break
-                st.rerun()
+    cari_unvan = st.text_input("Tedarikçi / Cari Adı", key="sg_cari", placeholder="Firma ünvanı yazın...")
 
-    # 6. ÖLÇÜ GİR (OPSİYONEL - EN x BOY x ADET)
-    with st.expander("📐 Ölçü Gir (Opsiyonel - En × Boy × Adet)", expanded=False):
-        o1, o2, o3, o4 = st.columns([1, 1, 0.85, 1.15])
-        with o1:
-            st.text_input("En (cm)", key="sg_en")
-        with o2:
-            st.text_input("Boy (cm)", key="sg_boy")
-        with o3:
-            st.text_input("Adet", key="sg_adet")
-        with o4:
-            st.markdown("<div style='height:20px'></div>", unsafe_allow_html=True)
-            if st.button("Hesapla", use_container_width=True, key="btn_olcu_hesapla"):
-                en_v = metni_sayiya_cevir(st.session_state["sg_en"])
-                boy_v = metni_sayiya_cevir(st.session_state["sg_boy"])
-                adet_v = metni_sayiya_cevir(st.session_state["sg_adet"]) or 1.0
-                if en_v > 0 and boy_v > 0:
-                    m2 = round((en_v / 100.0) * (boy_v / 100.0) * adet_v, 2)
-                    st.session_state["sg_miktar"] = sayiyi_metne_cevir(m2)
-                    st.session_state["sg_birim"] = "m²"
-                    st.rerun()
+    stok_listesi = [s["stok_adi"] for s in stoklar if s.get("stok_adi")]
+    if stok_listesi:
+        secilen_stok = st.selectbox(
+            "Kayıtlı Ürün Seç (veya aşağıya yeni yaz)",
+            options=[""] + stok_listesi,
+            index=0,
+            key="sg_stok_sec",
+        )
+        if secilen_stok and st.session_state["sg_urun"] != secilen_stok:
+            st.session_state["sg_urun"] = secilen_stok
+            bulunan = next((s for s in stoklar if s["stok_adi"] == secilen_stok), None)
+            if bulunan:
+                st.session_state["sg_birim"] = normalize_birim(bulunan.get("birim", "m²"))
+                if float(bulunan.get("alis_fiyati") or 0) > 0:
+                    st.session_state["sg_fiyat"] = sayiyi_metne_cevir(float(bulunan["alis_fiyati"]))
 
-    # 7. MİKTAR | BİRİM | ALIŞ FİYATI(₺) | KDV (%)
-    m1, m2, m3, m4 = st.columns([1.05, 0.95, 1.15, 0.85])
-    with m1:
-        st.text_input("Miktar", key="sg_miktar")
-    with m2:
-        st.selectbox("Birim", BIRIM_SECENEKLERI, key="sg_birim")
-    with m3:
-        st.text_input("Alış Fiyatı(₺)", key="sg_fiyat")
-    with m4:
-        st.text_input("KDV (%)", key="sg_kdv")
+    urun_adi = st.text_input("Ürün / Malzeme Adı", key="sg_urun", placeholder="Örn: Spider Bej Plaka")
 
-    # Çoklu Kalem Ekleme Butonu
-    if st.button("➕ Satırı Belge Kalemlerine Ekle", use_container_width=True, key="btn_satir_ekle"):
-        u_ad = baslik_harfleri_buyut(st.session_state["sg_urun"])
-        m_val = metni_sayiya_cevir(st.session_state["sg_miktar"])
-        f_val = metni_sayiya_cevir(st.session_state["sg_fiyat"])
-        if not u_ad:
+    u1, u2, u3, u4 = st.columns([1.05, 1.05, 1.15, 0.75])
+    with u1:
+        birim = st.selectbox("Birim", options=BIRIM_SECENEKLERI, key="sg_birim")
+    with u2:
+        miktar_str = st.text_input("Miktar", key="sg_miktar")
+    with u3:
+        fiyat_str = st.text_input("Birim Fiyat", key="sg_fiyat")
+    with u4:
+        kdv_str = st.text_input("KDV %", key="sg_kdv")
+
+    if st.button("+ Listeye Kalem Ekle", use_container_width=True):
+        m_val = metni_sayiya_cevir(miktar_str)
+        f_val = metni_sayiya_cevir(fiyat_str)
+        if not urun_adi.strip():
             st.warning("Önce ürün adı girin.")
         elif m_val <= 0:
             st.warning("Miktar 0'dan büyük olmalıdır.")
         else:
             st.session_state["sg_kalemler"].append(
                 {
-                    "stok_adi": u_ad,
-                    "birim": st.session_state["sg_birim"],
+                    "stok_adi": baslik_harfleri_buyut(urun_adi),
+                    "birim": birim,
                     "miktar": m_val,
                     "birim_fiyat": f_val,
                     "tutar": round(m_val * f_val, 2),
@@ -1079,34 +1055,48 @@ def fatura_giris_ekrani_bileseni():
             st.session_state["sg_fiyat"] = "0,00"
             st.rerun()
 
-    # Eklenmiş Kalemler Varsa Listele
-    if st.session_state["sg_kalemler"]:
-        for idx, item in enumerate(st.session_state["sg_kalemler"]):
-            kl_sol, kl_sag = st.columns([5, 1])
-            with kl_sol:
+    kalemler = list(st.session_state.get("sg_kalemler", []))
+    if kalemler:
+        for idx, k in enumerate(kalemler):
+            ks1, ks2 = st.columns([4.2, 1])
+            with ks1:
                 st.markdown(
                     f"""
                     <div class="kalem-satir">
-                        <b>{idx + 1}. {item['stok_adi']}</b> · {format_tr(item['miktar'])} {item['birim']} × {format_tr(item['birim_fiyat'])} ₺ = <b>{format_tr(item['tutar'])} ₺</b>
+                        <b>{idx + 1}. {k['stok_adi']}</b><br/>
+                        {format_tr(k['miktar'])} {k['birim']} × {format_tr(k['birim_fiyat'])} ₺ = <b>{format_tr(k['tutar'])} ₺</b>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-            with kl_sag:
-                if st.button("🗑️", key=f"sg_sil_{idx}"):
+            with ks2:
+                if st.button("Sil", key=f"sil_kalem_{idx}", use_container_width=True):
                     st.session_state["sg_kalemler"].pop(idx)
                     st.rerun()
 
-    # 8. TUTAR HESAPLAMA VE ÖNE ÇIKAN TOPLAM KUTUSU
-    ara_toplam = sum(float(k["tutar"]) for k in st.session_state["sg_kalemler"])
-    if ara_toplam == 0 and st.session_state["sg_urun"].strip():
-        m_tek = metni_sayiya_cevir(st.session_state["sg_miktar"])
-        f_tek = metni_sayiya_cevir(st.session_state["sg_fiyat"])
-        ara_toplam = round(m_tek * f_tek, 2)
+    aktif_kalemler = list(kalemler)
+    if not aktif_kalemler and urun_adi.strip():
+        m_tek = metni_sayiya_cevir(miktar_str)
+        f_tek = metni_sayiya_cevir(fiyat_str)
+        if m_tek > 0:
+            aktif_kalemler.append(
+                {
+                    "stok_adi": baslik_harfleri_buyut(urun_adi),
+                    "birim": birim,
+                    "miktar": m_tek,
+                    "birim_fiyat": f_tek,
+                    "tutar": round(m_tek * f_tek, 2),
+                }
+            )
 
-    kdv_oran = 0.0 if faturasiz else metni_sayiya_cevir(st.session_state["sg_kdv"])
+    try:
+        kdv_oran = float(str(kdv_str or "0").replace(",", "."))
+    except ValueError:
+        kdv_oran = 0.0
+
+    ara_toplam = sum(float(x["tutar"]) for x in aktif_kalemler)
     kdv_tutar = round(ara_toplam * (kdv_oran / 100.0), 2)
-    genel_tutar = round(ara_toplam + kdv_tutar, 2)
+    genel_toplam = round(ara_toplam + kdv_tutar, 2)
 
     st.markdown(
         f"""
@@ -1115,88 +1105,48 @@ def fatura_giris_ekrani_bileseni():
                 Ara Toplam: <b>{format_tr(ara_toplam)} ₺</b><br/>
                 KDV (%{int(kdv_oran)}): <b>{format_tr(kdv_tutar)} ₺</b>
             </div>
-            <div class="genel-toplam-sag">
-                {format_tr(genel_tutar)} ₺
-            </div>
+            <div class="genel-toplam-sag">{format_tr(genel_toplam)} ₺</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # 9. KAYDET VE TEMİZLE BUTONLARI
-    btn_kaydet, btn_temizle = st.columns([2, 1])
-    with btn_kaydet:
-        if st.button("💾 Stok Girişini Kaydet", type="primary", use_container_width=True, key="btn_sg_kaydet"):
-            aktif_kalemler = list(st.session_state["sg_kalemler"])
-            if not aktif_kalemler and st.session_state["sg_urun"].strip():
-                m_tek = metni_sayiya_cevir(st.session_state["sg_miktar"])
-                f_tek = metni_sayiya_cevir(st.session_state["sg_fiyat"])
-                if m_tek > 0:
-                    aktif_kalemler.append(
-                        {
-                            "stok_adi": baslik_harfleri_buyut(st.session_state["sg_urun"]),
-                            "birim": st.session_state["sg_birim"],
-                            "miktar": m_tek,
-                            "birim_fiyat": f_tek,
-                            "tutar": round(m_tek * f_tek, 2),
-                        }
-                    )
-
+    b1, b2 = st.columns([2.2, 1])
+    with b1:
+        if st.button("BELGEYİ KAYDET", type="primary", use_container_width=True):
             belge_turu = "Faturasız Alış" if faturasiz else "Alış Faturası"
-            ok, msg = belge_kaydet(
-                st.session_state["sg_belge_no"],
-                belge_turu,
-                st.session_state["sg_islem_tarihi"],
-                st.session_state["sg_cari"],
-                kdv_oran,
-                aktif_kalemler,
-            )
+            ok, mesaj = belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_oran, aktif_kalemler)
             if ok:
-                st.session_state["sg_kayit_mesaji"] = msg
+                st.success(mesaj)
                 st.session_state["sg_reset_pending"] = True
                 st.rerun()
             else:
-                st.error(msg)
-
-    with btn_temizle:
-        if st.button("🧹 Temizle", use_container_width=True, key="btn_sg_temizle"):
+                st.error(mesaj)
+    with b2:
+        if st.button("Temizle", use_container_width=True):
             st.session_state["sg_reset_pending"] = True
             st.rerun()
 
-    # 10. AÇILIR/KAPANIR GEÇMİŞ ALIŞ BELGELERİ LİSTESİ
-    with st.expander("📋 Kayıtlı Stok Giriş Belgeleri", expanded=False):
-        arama = st.text_input("Belge No veya Tedarikçi Ara", key="sg_gecmis_arama")
-        filtreli = [
-            b for b in belgeler
-            if not arama.strip()
-            or tr_lower(arama) in tr_lower(b.get("belge_no", ""))
-            or tr_lower(arama) in tr_lower(b.get("cari_unvan", ""))
-        ]
-        if not filtreli:
-            st.info("Kayıtlı alış belgesi bulunamadı.")
-        else:
-            for b in filtreli[:15]:
-                st.markdown(
-                    f"""
-                    <div class="gecmis-kart">
-                        <div style="display:flex; justify-content:space-between; font-weight:700; font-size:0.85rem; color:#134E56;">
-                            <span>{b['belge_no']}</span>
-                            <span>{format_tr(b['genel_toplam'])} ₺</span>
-                        </div>
-                        <div style="font-size:0.8rem; color:#334155; margin-top:2px;">{b['cari_unvan'] or '-'}</div>
-                        <div style="font-size:0.72rem; color:#64748b; margin-top:2px;">
-                            Tarih: {_tarih_tr(b['islem_tarihi'])} · {b.get('belge_turu', 'Alış Faturası')}
-                        </div>
+    if belgeler:
+        st.markdown("##### Son Alış Belgeleri")
+        for b in belgeler[:10]:
+            st.markdown(
+                f"""
+                <div class="gecmis-kart">
+                    <div style="display:flex; justify-content:space-between; font-size:0.78rem;">
+                        <b>{b.get('cari_unvan', '-')}</b>
+                        <b style="color:#134E56;">{format_tr(b.get('genel_toplam', 0))} ₺</b>
                     </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
-
-def main():
-    fatura_giris_ekrani_bileseni()
+                    <div style="display:flex; justify-content:space-between; font-size:0.7rem; color:#64748b; margin-top:2px;">
+                        <span>{b.get('belge_no', '-')} • {b.get('belge_turu', '')}</span>
+                        <span>{_tarih_tr(b.get('islem_tarihi'))}</span>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
 
 if __name__ == "__main__":
-    st.set_page_config(page_title="Stok Giriş", page_icon="📥", layout="centered")
-    main()
+    st.set_page_config(page_title="Stok Girişi", layout="centered")
+    stok_giris_sayfasi()
