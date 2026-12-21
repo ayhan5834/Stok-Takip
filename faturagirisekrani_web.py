@@ -1147,6 +1147,19 @@ def stok_giris_sayfasi():
             )
 
 
+# mobil_ana_ekran.py uyumluluk sarmalayıcıları
+def fatura_giris_ekrani_bileseni(*args, **kwargs):
+    return stok_giris_sayfasi()
+
+
+def render(*args, **kwargs):
+    return stok_giris_sayfasi()
+
+
+def main(*args, **kwargs):
+    return stok_giris_sayfasi()
+
+
 if __name__ == "__main__":
     st.set_page_config(page_title="Stok Girişi", layout="centered")
     stok_giris_sayfasi()
