@@ -67,7 +67,6 @@ def is_postgres() -> bool:
 
 
 def q_sql(sql: str) -> str:
-    """SQLite '?' yer tutucularını PostgreSQL/Supabase '%s' formatına dönüştürür."""
     if is_postgres():
         return sql.replace("?", "%s")
     return sql
@@ -77,9 +76,7 @@ def get_connection():
     if is_postgres():
         if psycopg is None:
             raise RuntimeError("psycopg paketi yüklü değil. requirements.txt içine psycopg[binary] ekleyin.")
-        url = get_database_url()
-        conn = psycopg.connect(url, row_factory=dict_row)
-        return conn
+        return psycopg.connect(get_database_url(), row_factory=dict_row)
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
@@ -251,22 +248,6 @@ def init_db():
             )
             """
         )
-        ensure_columns(
-            cur,
-            "cariler",
-            {
-                "cari_kodu": "TEXT",
-                "grup": "TEXT DEFAULT 'Tedarikçi'",
-                "vergi_dairesi": "TEXT",
-                "vergi_no": "TEXT",
-                "telefon": "TEXT",
-                "il": "TEXT",
-                "ilce": "TEXT",
-                "adres": "TEXT",
-                "bakiye": "REAL DEFAULT 0.0",
-            },
-        )
-
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS stok_kartlari (
@@ -281,19 +262,6 @@ def init_db():
             )
             """
         )
-        ensure_columns(
-            cur,
-            "stok_kartlari",
-            {
-                "stok_kodu": "TEXT",
-                "birim": "TEXT DEFAULT 'm²'",
-                "stok_turu": "TEXT DEFAULT 'Plaka'",
-                "miktar": "REAL DEFAULT 0.0",
-                "alis_fiyati": "REAL DEFAULT 0.0",
-                "satis_fiyati": "REAL DEFAULT 0.0",
-            },
-        )
-
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS stok_giris_belgeleri (
@@ -313,23 +281,6 @@ def init_db():
             )
             """
         )
-        ensure_columns(
-            cur,
-            "stok_giris_belgeleri",
-            {
-                "belge_turu": "TEXT DEFAULT 'Alış Faturası'",
-                "vade_tarihi": "TEXT",
-                "cari_id": "INTEGER",
-                "cari_unvan": "TEXT",
-                "ara_toplam": "REAL DEFAULT 0.0",
-                "kdv_orani": "REAL DEFAULT 0.0",
-                "kdv_tutari": "REAL DEFAULT 0.0",
-                "genel_toplam": "REAL DEFAULT 0.0",
-                "durum": "TEXT DEFAULT 'STOK İŞLENDİ'",
-                "olusturma_zamani": "TEXT",
-            },
-        )
-
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS stok_giris_kalemleri (
@@ -344,18 +295,6 @@ def init_db():
                 tutar REAL NOT NULL
             )
             """
-        )
-        ensure_columns(
-            cur,
-            "stok_giris_kalemleri",
-            {
-                "stok_id": "INTEGER",
-                "stok_kodu": "TEXT",
-                "birim": "TEXT DEFAULT 'm²'",
-                "miktar": "REAL DEFAULT 0.0",
-                "birim_fiyat": "REAL DEFAULT 0.0",
-                "tutar": "REAL DEFAULT 0.0",
-            },
         )
 
     conn.commit()
@@ -496,32 +435,59 @@ def mobil_css_yukle():
             font-size: 16px !important;
         }
         div[data-testid="stVerticalBlock"] > div {
-            gap: 0.45rem;
+            gap: 0.42rem;
+        }
+        /* YATAY KAYDIRMA (OVERFLOW) KESİN ENGELLEYİCİ */
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-wrap: nowrap !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            gap: 0.32rem !important;
+            box-sizing: border-box !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="column"],
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0% !important;
+            width: 0 !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            box-sizing: border-box !important;
+        }
+        div[data-testid="stTextInput"],
+        div[data-testid="stDateInput"],
+        div[data-testid="stSelectbox"],
+        div[data-baseweb="input"],
+        div[data-baseweb="select"] {
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            box-sizing: border-box !important;
         }
         /* Petrol & Zümrüt Yeşili Üst Özet Kartı */
         .alis-ozet-kart {
             background: linear-gradient(135deg, #134E56 0%, #0F8A72 100%);
-            border-radius: 16px;
-            padding: 14px 16px;
+            border-radius: 15px;
+            padding: 13px 14px;
             color: #ffffff;
-            margin-bottom: 10px;
-            box-shadow: 0 4px 14px rgba(19, 78, 86, 0.22);
+            margin-bottom: 8px;
+            box-shadow: 0 4px 12px rgba(19, 78, 86, 0.2);
         }
         .alis-ozet-ust {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 12px;
+            margin-bottom: 10px;
         }
         .alis-ozet-baslik {
-            font-size: 1.05rem;
+            font-size: 0.98rem;
             font-weight: 700;
             margin: 0;
             color: #ffffff;
             line-height: 1.25;
         }
         .alis-ozet-alt {
-            font-size: 0.76rem;
+            font-size: 0.72rem;
             color: rgba(255, 255, 255, 0.85);
             margin-top: 2px;
         }
@@ -529,34 +495,34 @@ def mobil_css_yukle():
             background: rgba(255, 255, 255, 0.16);
             border: 1px solid rgba(255, 255, 255, 0.22);
             border-radius: 10px;
-            padding: 5px 10px;
+            padding: 4px 9px;
             text-align: center;
-            min-width: 54px;
-            font-size: 0.72rem;
+            min-width: 48px;
+            font-size: 0.68rem;
             line-height: 1.2;
         }
         .alis-rozet b {
             display: block;
-            font-size: 0.95rem;
+            font-size: 0.9rem;
         }
         .alis-metrik-grid {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
-            gap: 8px;
+            gap: 6px;
         }
         .alis-metrik-kutu {
             background: rgba(255, 255, 255, 0.13);
-            border-radius: 10px;
-            padding: 8px 6px;
+            border-radius: 9px;
+            padding: 7px 4px;
             text-align: center;
         }
         .alis-metrik-etiket {
-            font-size: 0.68rem;
+            font-size: 0.65rem;
             color: rgba(255, 255, 255, 0.85);
             margin-bottom: 2px;
         }
         .alis-metrik-deger {
-            font-size: 0.88rem;
+            font-size: 0.82rem;
             font-weight: 700;
             color: #ffffff;
         }
@@ -564,47 +530,62 @@ def mobil_css_yukle():
         div[data-testid="stTextInput"] label,
         div[data-testid="stDateInput"] label,
         div[data-testid="stSelectbox"] label {
-            font-size: 0.78rem !important;
+            font-size: 0.72rem !important;
             font-weight: 600 !important;
             color: #334155 !important;
             margin-bottom: 2px !important;
             white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
         }
         div[data-testid="stTextInput"] input,
         div[data-testid="stDateInput"] input {
-            padding: 0.42rem 0.6rem !important;
-            border-radius: 9px !important;
+            padding: 0.36rem 0.42rem !important;
+            border-radius: 8px !important;
             border: 1px solid #cbd5e1 !important;
             background-color: #ffffff !important;
+            min-width: 0 !important;
+        }
+        div[data-baseweb="select"] > div {
+            padding-left: 0.35rem !important;
+            padding-right: 0.35rem !important;
+            min-height: 36px !important;
+            border-radius: 8px !important;
+        }
+        .stButton > button {
+            padding: 0.3rem 0.4rem !important;
+            font-size: 0.76rem !important;
+            font-weight: 700 !important;
+            border-radius: 8px !important;
+            white-space: nowrap !important;
         }
         /* Öne Çıkan Genel Toplam Kutusu */
         .genel-toplam-kart {
             background: #ecfdf5;
             border: 1.5px solid #0F8A72;
-            border-radius: 12px;
-            padding: 10px 14px;
+            border-radius: 11px;
+            padding: 9px 12px;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin: 6px 0;
+            margin: 5px 0;
         }
         .genel-toplam-sol {
-            font-size: 0.75rem;
+            font-size: 0.72rem;
             color: #334155;
             line-height: 1.35;
         }
         .genel-toplam-sag {
-            font-size: 1.15rem;
+            font-size: 1.1rem;
             font-weight: 800;
             color: #134E56;
         }
-        /* Liste ve geçmiş kartları */
         .kalem-satir {
             background: #f8fafc;
             border: 1px solid #e2e8f0;
-            border-radius: 9px;
-            padding: 7px 10px;
-            font-size: 0.8rem;
+            border-radius: 8px;
+            padding: 6px 9px;
+            font-size: 0.76rem;
             color: #1e293b;
             margin-bottom: 4px;
         }
@@ -612,17 +593,9 @@ def mobil_css_yukle():
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-left: 4px solid #0F8A72;
-            border-radius: 10px;
-            padding: 9px 12px;
-            margin-bottom: 6px;
-        }
-        /* Mobil yan yana kolonların alt alta düşmesini engelle */
-        div[data-testid="stHorizontalBlock"] {
-            flex-wrap: nowrap !important;
-            gap: 0.4rem !important;
-        }
-        div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
-            min-width: 0 !important;
+            border-radius: 9px;
+            padding: 8px 10px;
+            margin-bottom: 5px;
         }
         </style>
         """,
@@ -902,7 +875,7 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
         )
 
         conn.commit()
-        return True, f"Belge ({belge_no}) Supabase veritabanına kaydedildi."
+        return True, f"Belge ({belge_no}) kaydedildi."
     except Exception as exc:
         conn.rollback()
         err_msg = str(exc)
@@ -965,14 +938,14 @@ def fatura_giris_ekrani_bileseni():
     )
 
     # 2. BELGE BİLGİLERİ ŞERİDİ + KOMPAKT KAMERA & OTOMATİK NO BUTONLARI
-    s1, s2, s3 = st.columns([2.2, 1.3, 1.5])
+    s1, s2, s3 = st.columns([1.8, 1.1, 1.1])
     with s1:
         st.markdown(
-            '<div style="padding-top:6px; font-size:0.85rem; font-weight:700; color:#1e293b;">📄 Belge Bilgileri</div>',
+            '<div style="padding-top:6px; font-size:0.8rem; font-weight:700; color:#1e293b; white-space:nowrap;">📄 Belge Bilgileri</div>',
             unsafe_allow_html=True,
         )
     with s2:
-        if st.button("📷 AI Tara", use_container_width=True, key="btn_ai_tara_toggle"):
+        if st.button("📷 Tara", use_container_width=True, key="btn_ai_tara_toggle"):
             st.session_state["sg_ai_acik"] = not st.session_state["sg_ai_acik"]
             st.rerun()
     with s3:
@@ -980,7 +953,7 @@ def fatura_giris_ekrani_bileseni():
             st.session_state["sg_belge_no"] = yeni_belge_no_uret()
             st.rerun()
 
-    # Sadece 📷 AI Tara butonuna basıldığında açılan kompakt tarama paneli
+    # Sadece 📷 Tara butonuna basıldığında açılan kompakt tarama paneli
     if st.session_state.get("sg_ai_acik"):
         with st.container(border=True):
             gorsel = st.file_uploader(
@@ -990,7 +963,7 @@ def fatura_giris_ekrani_bileseni():
             )
             if gorsel is not None:
                 img = Image.open(gorsel)
-                c_ok, c_kapat = st.columns([3, 1])
+                c_ok, c_kapat = st.columns([2.5, 1])
                 with c_ok:
                     if st.button("✨ Belgeyi Oku ve Doldur", type="primary", use_container_width=True):
                         ai_belge_analiz_et(img, cariler, stoklar)
@@ -1000,24 +973,24 @@ def fatura_giris_ekrani_bileseni():
                         st.rerun()
 
     # 3. BAŞLIK VE FATURASIZ ALIŞ ANAHTARI
-    h_sol, h_sag = st.columns([1.3, 1.2])
+    h_sol, h_sag = st.columns([1.15, 1])
     with h_sol:
         st.markdown(
-            '<div style="font-size:1.25rem; font-weight:800; color:#0f172a; padding-top:2px;">Stok Girişi</div>',
+            '<div style="font-size:1.15rem; font-weight:800; color:#0f172a; padding-top:2px;">Stok Girişi</div>',
             unsafe_allow_html=True,
         )
     with h_sag:
         faturasiz = st.toggle("Faturasız Alış", key="sg_faturasiz")
 
-    # 4. BELGE / FİŞ NO VE İŞLEM TARİHİ (Vade tarihi yok)
-    c_no, c_tar = st.columns([1.15, 1])
+    # 4. BELGE / FİŞ NO VE İŞLEM TARİHİ
+    c_no, c_tar = st.columns([1.1, 1])
     with c_no:
         st.text_input("Belge / Fiş No", key="sg_belge_no")
     with c_tar:
         st.date_input("İşlem Tarihi", key="sg_islem_tarihi", format="DD.MM.YYYY")
 
     # 5. TEDARİKÇİ / CARİ VE ÜRÜN ADI
-    c_cari, c_urun = st.columns(2)
+    c_cari, c_urun = st.columns([1, 1])
     with c_cari:
         st.text_input("Tedarikçi / Cari", key="sg_cari", placeholder="Firma adı...")
     with c_urun:
@@ -1025,7 +998,7 @@ def fatura_giris_ekrani_bileseni():
 
     # Kayıtlı Cari / Stok Hızlı Seçim
     with st.expander("🔍 Kayıtlı Cari veya Stok Kartından Seç", expanded=False):
-        sel_c1, sel_c2 = st.columns(2)
+        sel_c1, sel_c2 = st.columns([1, 1])
         with sel_c1:
             sec_cari = st.selectbox("Kayıtlı Cari", [""] + [c["unvan"] for c in cariler], key="sg_sel_cari")
             if sec_cari and sec_cari != st.session_state["sg_cari"]:
@@ -1045,7 +1018,7 @@ def fatura_giris_ekrani_bileseni():
 
     # 6. ÖLÇÜ GİR (OPSİYONEL - EN x BOY x ADET)
     with st.expander("📐 Ölçü Gir (Opsiyonel - En × Boy × Adet)", expanded=False):
-        o1, o2, o3, o4 = st.columns([1, 1, 0.9, 1])
+        o1, o2, o3, o4 = st.columns([1, 1, 0.85, 1.15])
         with o1:
             st.text_input("En (cm)", key="sg_en")
         with o2:
@@ -1053,7 +1026,7 @@ def fatura_giris_ekrani_bileseni():
         with o3:
             st.text_input("Adet", key="sg_adet")
         with o4:
-            st.markdown("<div style='height:22px'></div>", unsafe_allow_html=True)
+            st.markdown("<div style='height:20px'></div>", unsafe_allow_html=True)
             if st.button("Hesapla", use_container_width=True, key="btn_olcu_hesapla"):
                 en_v = metni_sayiya_cevir(st.session_state["sg_en"])
                 boy_v = metni_sayiya_cevir(st.session_state["sg_boy"])
@@ -1064,7 +1037,7 @@ def fatura_giris_ekrani_bileseni():
                     st.session_state["sg_birim"] = "m²"
                     st.rerun()
 
-    # 7. MİKTAR | BİRİM | ALIŞ FİYATI(₺) | KDV (%)
+    # 7. MİKTAR | BİRİM | ALIŞ FİYATI(₺) | KDV (%) (4 Sütun - Taşma Olmadan Eşit Oranlı)
     m1, m2, m3, m4 = st.columns([1.05, 0.95, 1.15, 0.85])
     with m1:
         st.text_input("Miktar", key="sg_miktar")
