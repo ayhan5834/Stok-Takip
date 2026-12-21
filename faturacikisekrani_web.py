@@ -1881,7 +1881,8 @@ def apply_styles():
         .sg-detay-tablo {width:100%; border-collapse:collapse; font-size:.70rem;}
         .sg-detay-tablo th {background:#164e63; color:#fff; padding:9px 6px; text-align:left;}
         .sg-detay-tablo td {background:#fff; border:1px solid #e2e8f0; padding:9px 6px;}
-        .sg-detay-tablo th:not(:first-child), .sg-detay-tablo td:not(:first-child) {text-align:right;}
+        .sg-detay-tablo th:nth-child(2), .sg-detay-tablo td:nth-child(2) {text-align:left;}
+        .sg-detay-tablo th:nth-child(3), .sg-detay-tablo td:nth-child(3) {text-align:right;}
         .sg-detay-tablo th:first-child {border-radius:6px 0 0 0;}
         .sg-detay-ozet {width:75%; margin:12px 0 0 auto; border-collapse:collapse; font-size:.7rem;}
         .sg-detay-ozet td {border:1px solid #e2e8f0; padding:7px 6px;}
