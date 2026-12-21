@@ -3,3 +3,5 @@ pandas
 openpyxl
 reportlab
 psycopg[binary]
+google-genai
+Pillow
