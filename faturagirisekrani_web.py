@@ -603,7 +603,23 @@ def mobil_css_yukle():
     )
 
 
+def formu_temizle_icerik():
+    st.session_state["sg_belge_no"] = yeni_belge_no_uret()
+    st.session_state["sg_islem_tarihi"] = date.today()
+    st.session_state["sg_cari"] = ""
+    st.session_state["sg_urun"] = ""
+    st.session_state["sg_birim"] = "m²"
+    st.session_state["sg_miktar"] = "0,00"
+    st.session_state["sg_fiyat"] = "0,00"
+    st.session_state["sg_kdv"] = "20"
+    st.session_state["sg_kalemler"] = []
+
+
 def state_baslat():
+    # Widget'lar çizilmeden ÖNCE bekleyen sıfırlama bayrağını işle (Streamlit session_state hatasını önler)
+    if st.session_state.pop("sg_reset_pending", False):
+        formu_temizle_icerik()
+
     varsayilanlar = {
         "sg_belge_no": yeni_belge_no_uret(),
         "sg_islem_tarihi": date.today(),
@@ -886,23 +902,14 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
         conn.close()
 
 
-def formu_temizle():
-    st.session_state["sg_belge_no"] = yeni_belge_no_uret()
-    st.session_state["sg_islem_tarihi"] = date.today()
-    st.session_state["sg_cari"] = ""
-    st.session_state["sg_urun"] = ""
-    st.session_state["sg_birim"] = "m²"
-    st.session_state["sg_miktar"] = "0,00"
-    st.session_state["sg_fiyat"] = "0,00"
-    st.session_state["sg_kdv"] = "20"
-    st.session_state["sg_kalemler"] = []
-
-
 def fatura_giris_ekrani_bileseni():
     init_db()
     mobil_css_yukle()
     state_baslat()
     cariler, stoklar, belgeler, ozet = verileri_ve_ozeti_getir()
+
+    if st.session_state.get("sg_kayit_mesaji"):
+        st.toast(st.session_state.pop("sg_kayit_mesaji"), icon="✅")
 
     # 1. ÜST ÖZET KARTI
     st.markdown(
@@ -1037,7 +1044,7 @@ def fatura_giris_ekrani_bileseni():
                     st.session_state["sg_birim"] = "m²"
                     st.rerun()
 
-    # 7. MİKTAR | BİRİM | ALIŞ FİYATI(₺) | KDV (%) (4 Sütun - Taşma Olmadan Eşit Oranlı)
+    # 7. MİKTAR | BİRİM | ALIŞ FİYATI(₺) | KDV (%)
     m1, m2, m3, m4 = st.columns([1.05, 0.95, 1.15, 0.85])
     with m1:
         st.text_input("Miktar", key="sg_miktar")
@@ -1145,15 +1152,15 @@ def fatura_giris_ekrani_bileseni():
                 aktif_kalemler,
             )
             if ok:
-                st.success(msg)
-                formu_temizle()
+                st.session_state["sg_kayit_mesaji"] = msg
+                st.session_state["sg_reset_pending"] = True
                 st.rerun()
             else:
                 st.error(msg)
 
     with btn_temizle:
         if st.button("🧹 Temizle", use_container_width=True, key="btn_sg_temizle"):
-            formu_temizle()
+            st.session_state["sg_reset_pending"] = True
             st.rerun()
 
     # 10. AÇILIR/KAPANIR GEÇMİŞ ALIŞ BELGELERİ LİSTESİ
