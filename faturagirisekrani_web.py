@@ -1132,9 +1132,9 @@ def formu_temizle_icerik():
     st.session_state["sg_cari"] = ""
     st.session_state["sg_urun"] = ""
     st.session_state["sg_birim"] = "m²"
-    st.session_state["sg_miktar"] = "0,00"
-    st.session_state["sg_fiyat"] = "0,00"
-    st.session_state["sg_kdv"] = "0,00"
+    st.session_state["sg_miktar"] = ""
+    st.session_state["sg_fiyat"] = ""
+    st.session_state["sg_kdv"] = ""
     st.session_state["sg_kalemler"] = []
     st.session_state["sg_secili_id"] = None
 
@@ -1145,8 +1145,8 @@ def state_baslat():
 
     if st.session_state.pop("sg_kalem_reset_pending", False):
         st.session_state["sg_urun"] = ""
-        st.session_state["sg_miktar"] = "0,00"
-        st.session_state["sg_fiyat"] = "0,00"
+        st.session_state["sg_miktar"] = ""
+        st.session_state["sg_fiyat"] = ""
 
     if st.session_state.get("sg_m2_aktar_pending") is not None:
         st.session_state["sg_miktar"] = st.session_state.pop("sg_m2_aktar_pending")
@@ -1158,12 +1158,12 @@ def state_baslat():
         "sg_cari": "",
         "sg_urun": "",
         "sg_birim": "m²",
-        "sg_miktar": "0,00",
-        "sg_fiyat": "0,00",
-        "sg_kdv": "0,00",
-        "sg_en": "0,00",
-        "sg_boy": "0,00",
-        "sg_adet": "1",
+        "sg_miktar": "",
+        "sg_fiyat": "",
+        "sg_kdv": "",
+        "sg_en": "",
+        "sg_boy": "",
+        "sg_adet": "",
         "sg_kalemler": [],
         "sg_ai_acik": False,
         "sg_secili_id": None,
@@ -1694,6 +1694,147 @@ if hasattr(st, "dialog"):
         st.markdown(_sg_belge_detay_html(belge), unsafe_allow_html=True)
 
 
+def giris_canli_para_formati_aktif_et():
+    components.html(
+        r"""
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            const olcuEtiketleri = ["En (cm)", "Boy (cm)", "Adet"];
+
+            function olcuKutusuMu(input) {
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (!lbl) return false;
+                return olcuEtiketleri.some(h => lbl.textContent.includes(h));
+            }
+
+            function kdvKutusuMu(input) {
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                if (!lbl) return false;
+                return lbl.textContent.includes("KDV");
+            }
+
+            function nativeInputSet(input, value) {
+                const proto = window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (setter) {
+                    setter.call(input, value);
+                } else {
+                    input.value = value;
+                }
+                if (input._valueTracker) {
+                    input._valueTracker.setValue("");
+                }
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+
+            function degeriFormatla(rawVal, blurTamamla = false, sadeceIkiRakam = false) {
+                if (sadeceIkiRakam) {
+                    return String(rawVal || "").replace(/\D/g, "").slice(0, 2);
+                }
+
+                let val = String(rawVal || "").replace(/[^0-9.,]/g, "");
+                if (!val) return "";
+
+                const virgulIndex = val.lastIndexOf(",");
+                if (virgulIndex !== -1) {
+                    const tamKisim = val.slice(0, virgulIndex);
+                    let kurusRakam = val.slice(virgulIndex + 1).replace(/\D/g, "").slice(0, 2);
+                    let safRakam = tamKisim.replace(/\D/g, "");
+                    if (safRakam.length > 1 && safRakam.startsWith("0")) {
+                        safRakam = safRakam.replace(/^0+/, "") || "0";
+                    }
+                    const formatliTam = safRakam.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                    if (blurTamamla) {
+                        if (!safRakam && !kurusRakam) return "";
+                        const tamNet = formatliTam || "0";
+                        const kurusNet = kurusRakam.padEnd(2, "0");
+                        return tamNet + "," + kurusNet;
+                    }
+                    return (safRakam || kurusRakam) ? (formatliTam + "," + kurusRakam) : "";
+                }
+
+                const noktaParcalar = val.split(".");
+                if (noktaParcalar.length === 2 && /^\d{1,2}$/.test(noktaParcalar[1]) && !val.endsWith(".")) {
+                    const tamRakam = (noktaParcalar[0].replace(/\D/g, "").replace(/^0+/, "") || "0")
+                        .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                    const kurusNet = blurTamamla ? noktaParcalar[1].padEnd(2, "0") : noktaParcalar[1];
+                    return tamRakam + "," + kurusNet;
+                }
+
+                let safRakam = val.replace(/\D/g, "");
+                if (!safRakam) return "";
+                if (safRakam.length > 1 && safRakam.startsWith("0")) {
+                    safRakam = safRakam.replace(/^0+/, "") || "0";
+                }
+                const formatliTam = safRakam.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+                return blurTamamla ? (formatliTam + ",00") : formatliTam;
+            }
+
+            function formatlaKutuyu(input, blurTamamla = false, sadeceIkiRakam = false) {
+                if (!input) return;
+                const eskiDeger = input.value;
+                const yeniDeger = degeriFormatla(eskiDeger, blurTamamla, sadeceIkiRakam);
+
+                if (eskiDeger !== yeniDeger) {
+                    const eskiUzunluk = eskiDeger.length;
+                    const imlec = typeof input.selectionStart === "number" ? input.selectionStart : yeniDeger.length;
+                    nativeInputSet(input, yeniDeger);
+                    try {
+                        if (typeof input.setSelectionRange === "function") {
+                            const yeniPos = Math.max(0, Math.min(imlec + (yeniDeger.length - eskiUzunluk), yeniDeger.length));
+                            input.setSelectionRange(yeniPos, yeniPos);
+                        }
+                    } catch (_) {}
+                }
+            }
+
+            function formatlaOlay(e) {
+                if (!e || e.isTrusted === false) return;
+                const inp = e.target;
+                const kdvMi = kdvKutusuMu(inp);
+                const olcu = olcuKutusuMu(inp);
+                const blurTamamla = !kdvMi && olcu && (e.type === "change" || e.type === "blur");
+                formatlaKutuyu(inp, blurTamamla, kdvMi);
+            }
+
+            function bagla() {
+                const kutular = doc.querySelectorAll('div[data-testid="stTextInput"] input[placeholder="0,00"]');
+                kutular.forEach(input => {
+                    const kdvMi = kdvKutusuMu(input);
+                    input.setAttribute("inputmode", kdvMi ? "numeric" : "decimal");
+                    input.style.textOverflow = "clip";
+                    if (kdvMi) {
+                        input.setAttribute("maxlength", "2");
+                    } else {
+                        input.removeAttribute("maxlength");
+                    }
+                    if (!input.dataset.formatBagli) {
+                        input.dataset.formatBagli = "true";
+                        input.addEventListener("input", formatlaOlay);
+                        input.addEventListener("change", formatlaOlay);
+                        input.addEventListener("blur", formatlaOlay);
+                    }
+                    if (input.value && doc.activeElement !== input) {
+                        formatlaKutuyu(input, !kdvMi && olcuKutusuMu(input), kdvMi);
+                    }
+                });
+            }
+
+            bagla();
+            const observer = new MutationObserver(bagla);
+            observer.observe(doc.body, { childList: true, subtree: true });
+            setInterval(bagla, 800);
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
 def giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar):
     # Yalnizca giris formundaki cari/urun onerileri ve sayisal bicimlendirme.
     cari_veri = [
@@ -1727,14 +1868,12 @@ def giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar):
   doc.head.appendChild(stil);
   const wrap = el => el && el.closest('div[data-testid="stTextInput"]');
   const etiket = el => { const w = wrap(el); return w?.querySelector('label')?.textContent?.trim() || ''; };
-  const nums = ['En (cm)','Boy (cm)','Adet','Miktar','Alış Fiyat(₺)','KDV (%)'];
   const tur = el => {
     const t = etiket(el);
     if (t.includes('Tedarikçi / Cari')) return 'cari';
     if (t.includes('Ürün Adı')) return 'stok';
     return null;
   };
-  const sayisal = el => el?.tagName === 'INPUT' && el.getAttribute('placeholder') === '0,00' && nums.some(x => etiket(el).includes(x));
   function ata(el, value) {
     const setter = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, 'value').set;
     setter.call(el, value);
@@ -1766,50 +1905,16 @@ def giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar):
     }
     doc.body.appendChild(menu);
   }
-  function bicim(raw, tamamla, kdv) {
-    if (kdv) return String(raw).replace(/\D/g,'').slice(0,2);
-    let v=String(raw || '').replace(/[^0-9.,]/g,'');
-    if (!v) return '';
-    let tam,kesir,virgul=v.lastIndexOf(',');
-    if (virgul>=0) {
-      tam=v.slice(0,virgul).replace(/\D/g,'');
-      kesir=v.slice(virgul+1).replace(/\D/g,'').slice(0,2);
-    } else if (/^\d+\.\d{1,2}$/.test(v)) {
-      [tam,kesir]=v.split('.');
-    } else { tam=v.replace(/\D/g,'');kesir=null; }
-    tam=tam.replace(/^0+(?=\d)/,'') || '0';
-    const sonuc=tam.replace(/\B(?=(\d{3})+(?!\d))/g,'.');
-    if (kesir!==null) return sonuc+','+(tamamla?kesir.padEnd(2,'0'):kesir);
-    return sonuc+(tamamla?',00':'');
-  }
   doc.addEventListener('focusin', e => {
     const el=e.target;
     if (tur(el)) oneriGoster(el);
-    if (sayisal(el)) {
-      el.setAttribute('inputmode', etiket(el).includes('KDV')?'numeric':'decimal');
-      // Buyutme yok: kutu yerinde kalir. Varsayilan sifir secilir.
-      if (el.value==='0,00') el.select();
-    }
   });
   doc.addEventListener('input', e => {
     const el=e.target;
     if (tur(el)) { if(e.isTrusted) oneriGoster(el); return; }
-    if (!sayisal(el) || !e.isTrusted) return;
-    const yeni=bicim(el.value,false,etiket(el).includes('KDV'));
-    if (yeni!==el.value) {
-      const fark=yeni.length-el.value.length;
-      const cursor=el.selectionStart ?? el.value.length;
-      ata(el,yeni);
-      try {el.setSelectionRange(Math.max(0,cursor+fark),Math.max(0,cursor+fark));}catch(_){}
-    }
   });
   doc.addEventListener('focusout',e => {
     const el=e.target;
-    if (sayisal(el) && el.value) {
-      const kdv=etiket(el).includes('KDV');
-      // Kurus tamamlamasi yalnizca olcu, miktar ve fiyat icin.
-      if (!kdv) {const yeni=bicim(el.value,true,false);if (yeni!==el.value) ata(el,yeni);}
-    }
     if (tur(el)) setTimeout(() => {if (!doc.getElementById('giris-oneri-aktif')?.contains(doc.activeElement)) kapat();},150);
   });
   doc.addEventListener('pointerdown',e => {
@@ -2193,6 +2298,7 @@ def stok_giris_sayfasi():
 
 
 
+    giris_canli_para_formati_aktif_et()
     giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar)
 
 # mobil_ana_ekran.py uyumluluk sarmalayıcıları
