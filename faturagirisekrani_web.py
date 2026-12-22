@@ -1370,13 +1370,13 @@ def ai_belge_analiz_et(img: Image.Image, cariler: list, stoklar: list):
         with st.spinner("Belge okunuyor..."):
             client = genai.Client(api_key=api_key)
 
-            prompt = f"""
-            Sen bir ön muhasebe ve stok giriş asistanısın. Bu fatura veya fiş görselini analiz et.
+                        prompt = f"""
+            Sen bir ön muhasebe ve stok giriş asistanısın. Bu fatura veya fiş görselini analiz et (görsel yan veya ters duruyorsa zihninde düzeltip oku).
             SADECE geçerli bir JSON objesi döndür, başka hiçbir açıklama yazma:
 
             {{
                 "tarih": "GG.AA.YYYY formatında işlem tarihi (yoksa boş string)",
-                "belge_no": "Fatura veya fiş numarası (yoksa boş string)",
+                "belge_no": "Fatura veya fiş numarası. Türkiye e-Arşiv/e-Fatura numaraları 3 harf ve 13 rakamdan oluşan tam 16 hanelidir (Örn: GRT2026000020154). Hiçbir rakamı atlamadan tam 16 haneyi eksiksiz oku.",
                 "cari": "Satıcı/Tedarikçi firma unvanı. Şu listedeki bir firmaya benziyorsa tam olarak listedeki adını yaz: {json.dumps(cari_adlari, ensure_ascii=False)}",
                 "kdv": 20,
                 "kalemler": [
@@ -1388,8 +1388,11 @@ def ai_belge_analiz_et(img: Image.Image, cariler: list, stoklar: list):
                     }}
                 ]
             }}
-            Not: Fiyat KDV hariç birim alış fiyatı olmalıdır. Ondalık sayılarda nokta kullan.
+            Önemli Kurallar:
+            1. 'fiyat' alanı, varsa faturadaki tüm iskontolar (ürün iskontosu, peşin iskontosu vb.) düşüldükten sonraki NET KDV HARİÇ birim alış fiyatı olmalıdır (Formül: İskonto Sonrası KDV Hariç Net Satır Tutarı / Miktar).
+            2. Ondalık sayılarda nokta (.) kullan.
             """
+
 
             response = client.models.generate_content(
                 model="gemini-3.5-flash-lite",
