@@ -1370,7 +1370,7 @@ def ai_belge_analiz_et(img: Image.Image, cariler: list, stoklar: list):
         with st.spinner("Belge okunuyor..."):
             client = genai.Client(api_key=api_key)
 
-                        prompt = f"""
+            prompt = f"""
             Sen bir ön muhasebe ve stok giriş asistanısın. Bu fatura veya fiş görselini analiz et (görsel yan veya ters duruyorsa zihninde düzeltip oku).
             SADECE geçerli bir JSON objesi döndür, başka hiçbir açıklama yazma:
 
