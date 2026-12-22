@@ -1921,7 +1921,7 @@ def stok_giris_sayfasi():
             with col_menu:
                 gorunum_secimi = st.selectbox(
                     "Görünüm",
-                    options=["Mobil Kartlar", "ÖzelTablo"],
+                    options=["MobilKart", "ÖzelTablo"],
                     label_visibility="collapsed",
                     key="sg_liste_gorunum",
                 )
