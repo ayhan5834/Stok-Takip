@@ -829,13 +829,14 @@ def mobil_css_yukle():
             display: flex !important;
             justify-content: flex-end !important;
             align-items: flex-start !important;
+            width: 100% !important;
         }
         [class*="st-key-sg_liste_kart_"] [class*="st-key-giris_kart_guncelle_"] button {
             height: 19px !important;
             min-height: 19px !important;
             max-height: 19px !important;
             padding: 0 !important;
-            margin: 0 !important;
+            margin: 0 0 0 auto !important;
             border: 0 !important;
             box-shadow: none !important;
             background: transparent !important;
@@ -844,6 +845,13 @@ def mobil_css_yukle():
             font-weight: 800 !important;
             line-height: 19px !important;
             white-space: nowrap !important;
+            display: inline-flex !important;
+            justify-content: flex-end !important;
+            align-items: center !important;
+            text-align: right !important;
+            width: auto !important;
+            min-width: 0 !important;
+            max-width: none !important;
         }
         [class*="st-key-sg_liste_kart_"] [class*="st-key-giris_kart_guncelle_"] button:hover {
             color: #0F8A72 !important;
@@ -876,18 +884,24 @@ def mobil_css_yukle():
             margin-left: auto !important;
             text-align: right !important;
         }
-        [class*="st-key-sg_liste_kart_"] [class*="st-key-giris_kart_guncelle_"] {
-            width: 100% !important;
-            justify-content: flex-end !important;
-        }
-        [class*="st-key-sg_liste_kart_"] [class*="st-key-giris_kart_guncelle_"] button {
-            display: block !important;
-            margin-left: auto !important;
-            text-align: right !important;
-        }
         [class*="st-key-sg_liste_kart_"] .gecmis-tarih {
             width: 100% !important;
             text-align: right !important;
+        }
+
+        @media screen and (max-width: 480px) {
+            [class*="st-key-sg_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:last-child,
+            [class*="st-key-sg_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:last-child {
+                flex: 0 0 112px !important;
+                width: 112px !important;
+                min-width: 112px !important;
+                max-width: 112px !important;
+            }
+            [class*="st-key-sg_liste_kart_"] [class*="st-key-giris_kart_guncelle_"] button {
+                font-size: .74rem !important;
+                width: auto !important;
+                min-width: 0 !important;
+            }
         }
 
         /* ALIS LISTESI: DETAY VE ISLEM KATLANIR PANELI */
