@@ -1914,7 +1914,7 @@ def stok_giris_sayfasi():
             with col_ara:
                 arama_metni = st.text_input(
                     "Arama",
-                    placeholder="🔍 Cari, belge no, ürün veya tarih ara...",
+                    placeholder="🔍 Ara...",
                     label_visibility="collapsed",
                     key="sg_liste_arama",
                 )
