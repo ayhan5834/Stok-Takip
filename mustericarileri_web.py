@@ -1,37 +1,49 @@
-import html
-import json
 import os
 import re
-import pandas as pd
-import psycopg
-from psycopg import errors as pg_errors
+import json
+import sqlite3
+from html import escape as _html_escape
+from html import escape as _sg_escape
+from datetime import date, datetime
 import streamlit as st
 import streamlit.components.v1 as components
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    _PSYCOPG_VER = 3
+except ImportError:
+    psycopg = None
+    dict_row = None
+    _PSYCOPG_VER = 0
 
-def _get_database_url() -> str:
-    url = ""
-    try:
-        if "DATABASE_URL" in st.secrets:
-            url = str(st.secrets["DATABASE_URL"]).strip()
-    except Exception:
-        url = ""
-    if not url:
-        url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        raise RuntimeError(
-            "DATABASE_URL bulunamadı. Streamlit Secrets veya ortam değişkenini kontrol edin."
-        )
-    return url
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:
+    ConnectionPool = None
+
+try:
+    import psycopg2
+    import psycopg2.extras
+    _PSYCOPG2_OK = True
+except ImportError:
+    psycopg2 = None
+    _PSYCOPG2_OK = False
+
+try:
+    from db_baglanti import get_db_connection as _external_get_db_connection
+except ImportError:
+    _external_get_db_connection = None
+
+CARI_GRUPLARI = ["GENEL", "MÜŞTERİ", "TEDARİKÇİ"]
+ILLER = [
+    "İl Seçiniz", "İstanbul", "Ankara", "İzmir", "Bursa", "Antalya",
+    "Adana", "Konya", "Gaziantep", "Kocaeli", "Mersin", "Diğer",
+]
 
 
 def tr_lower(metin: str) -> str:
-    return (
-        str(metin or "")
-        .replace("İ", "i")
-        .replace("I", "ı")
-        .lower()
-    )
+    return str(metin or "").replace("İ", "i").replace("I", "ı").lower()
 
 
 def tr_capitalize_word(kelime: str) -> str:
@@ -39,12 +51,7 @@ def tr_capitalize_word(kelime: str) -> str:
         return ""
     kucuk = tr_lower(kelime)
     ilk = kucuk[0]
-    if ilk == "i":
-        ilk_buyuk = "İ"
-    elif ilk == "ı":
-        ilk_buyuk = "I"
-    else:
-        ilk_buyuk = ilk.upper()
+    ilk_buyuk = "İ" if ilk == "i" else ("I" if ilk == "ı" else ilk.upper())
     return ilk_buyuk + kucuk[1:]
 
 
@@ -52,34 +59,287 @@ def baslik_harfleri_buyut(metin: str) -> str:
     temiz = " ".join(str(metin or "").strip().split())
     if not temiz:
         return ""
-    return " ".join(tr_capitalize_word(parca) for parca in temiz.split(" "))
+    return " ".join(tr_capitalize_word(p) for p in temiz.split(" "))
 
 
-def _get_conn():
-    return psycopg.connect(_get_database_url(), prepare_threshold=None)
+def _resolve_dsn() -> str:
+    try:
+        val = st.secrets.get("DATABASE_URL", "")
+    except Exception:
+        val = ""
+    if val and str(val).strip():
+        return str(val).strip()
+    val = os.environ.get("DATABASE_URL", "")
+    if val and str(val).strip():
+        return str(val).strip()
+    for key in ("SUPABASE_DB_URL", "POSTGRES_URL"):
+        val = os.environ.get(key)
+        if val and str(val).strip():
+            return str(val).strip()
+    try:
+        for key in ("SUPABASE_DB_URL", "POSTGRES_URL", "database_url"):
+            val = st.secrets.get(key)
+            if val and str(val).strip():
+                return str(val).strip()
+        for section_name in ("postgres", "supabase", "database", "connections"):
+            section = st.secrets.get(section_name)
+            if not hasattr(section, "get"):
+                continue
+            for key in ("url", "database_url", "dsn"):
+                val = section.get(key)
+                if val and str(val).strip():
+                    return str(val).strip()
+            for sub_name in ("postgres", "supabase", "database"):
+                sub_section = section.get(sub_name)
+                if hasattr(sub_section, "get"):
+                    for key in ("url", "database_url", "dsn"):
+                        val = sub_section.get(key)
+                        if val and str(val).strip():
+                            return str(val).strip()
+    except Exception:
+        pass
+    return ""
 
 
-def _normalize_text(val):
+class _PgCursorWrapper:
+    def __init__(self, cur, is_v3: bool):
+        self._cur = cur
+        self._is_v3 = is_v3
+
+    @staticmethod
+    def _sql_qmark_to_pg(sql: str) -> str:
+        out, in_str, i, n = [], False, 0, len(sql)
+        while i < n:
+            ch = sql[i]
+            if ch == "'":
+                out.append(ch)
+                if in_str and i + 1 < n and sql[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                in_str = not in_str
+            elif ch == "?" and not in_str:
+                out.append("%s")
+            else:
+                out.append(ch)
+            i += 1
+        return "".join(out)
+
+    def execute(self, sql: str, params=None):
+        query = self._sql_qmark_to_pg(sql)
+        if params is None:
+            self._cur.execute(query)
+        else:
+            self._cur.execute(query, params)
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    @property
+    def lastrowid(self):
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        return row.get("id") if isinstance(row, dict) else row[0]
+
+    def __getattr__(self, name):
+        return getattr(self._cur, name)
+
+
+class _PgConnectionWrapper:
+    def __init__(self, conn, is_v3: bool, pool=None):
+        self._conn = conn
+        self._is_v3 = is_v3
+        self._pool = pool
+        self._released = False
+
+    def cursor(self):
+        if self._is_v3:
+            cur = self._conn.cursor(row_factory=dict_row)
+        else:
+            cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        return _PgCursorWrapper(cur, self._is_v3)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        if self._released:
+            return
+        self._released = True
+        if self._pool is not None:
+            self._pool.putconn(self._conn)
+        else:
+            self._conn.close()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+@st.cache_resource
+def get_pg_pool(dsn: str):
+    if not dsn or ConnectionPool is None or _PSYCOPG_VER != 3:
+        return None
+    return ConnectionPool(
+        dsn,
+        min_size=1,
+        max_size=5,
+        kwargs={"row_factory": dict_row, "prepare_threshold": None},
+    )
+
+
+def get_connection():
+    dsn = _resolve_dsn()
+    if _external_get_db_connection is not None and not dsn:
+        conn = _external_get_db_connection()
+        if isinstance(conn, _PgConnectionWrapper):
+            return conn
+        if _PSYCOPG_VER == 3 and hasattr(conn, "info"):
+            return _PgConnectionWrapper(conn, True)
+        if _PSYCOPG2_OK and hasattr(conn, "dsn"):
+            return _PgConnectionWrapper(conn, False)
+        return conn
+
+    if not dsn:
+        raise RuntimeError("Supabase bağlantı dizesi bulunamadı.")
+
+    pool = get_pg_pool(dsn)
+    if pool is not None:
+        return _PgConnectionWrapper(pool.getconn(), True, pool=pool)
+
+    if _PSYCOPG_VER == 3:
+        return _PgConnectionWrapper(psycopg.connect(dsn, autocommit=False), True)
+    if _PSYCOPG2_OK:
+        return _PgConnectionWrapper(psycopg2.connect(dsn), False)
+    raise RuntimeError("psycopg veya psycopg2 kurulu değil.")
+
+
+def ensure_columns(cur, table_name: str, expected_cols: dict):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table_name):
+        raise ValueError(f"Geçersiz tablo adı: {table_name}")
+    cur.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = %s
+        """,
+        (table_name,),
+    )
+    existing = {row["column_name"] for row in cur.fetchall()}
+    for col_name, col_def in expected_cols.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", col_name):
+            raise ValueError(f"Geçersiz sütun adı: {col_name}")
+        if col_name not in existing:
+            cur.execute(f'ALTER TABLE public."{table_name}" ADD COLUMN "{col_name}" {col_def}')
+
+
+@st.cache_resource
+def init_db():
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.cariler (
+                id BIGSERIAL PRIMARY KEY,
+                cari_kodu TEXT UNIQUE NOT NULL,
+                unvan TEXT NOT NULL,
+                ticari_unvan TEXT,
+                grup TEXT DEFAULT 'Müşteri',
+                grubu TEXT DEFAULT 'GENEL',
+                yetkili_kisi TEXT,
+                vergi_dairesi TEXT,
+                vergi_no TEXT,
+                telefon TEXT,
+                eposta TEXT,
+                il TEXT,
+                ilce TEXT,
+                mahalle TEXT,
+                cadde TEXT,
+                sokak TEXT,
+                kapi_no TEXT,
+                adres TEXT,
+                bakiye NUMERIC(14, 2) DEFAULT 0,
+                guncelleme_tarihi DATE DEFAULT CURRENT_DATE,
+                olusturma_zamani TIMESTAMPTZ DEFAULT NOW()
+            )
+            """
+        )
+        ensure_columns(
+            cur,
+            "cariler",
+            {
+                "ticari_unvan": "TEXT",
+                "grup": "TEXT DEFAULT 'Müşteri'",
+                "grubu": "TEXT DEFAULT 'GENEL'",
+                "yetkili_kisi": "TEXT",
+                "vergi_dairesi": "TEXT",
+                "vergi_no": "TEXT",
+                "telefon": "TEXT",
+                "eposta": "TEXT",
+                "il": "TEXT",
+                "ilce": "TEXT",
+                "mahalle": "TEXT",
+                "cadde": "TEXT",
+                "sokak": "TEXT",
+                "kapi_no": "TEXT",
+                "adres": "TEXT",
+                "bakiye": "NUMERIC(14, 2) DEFAULT 0",
+                "guncelleme_tarihi": "DATE DEFAULT CURRENT_DATE",
+            },
+        )
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        st.error(f"Cari veritabanı hatası: {exc}")
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def format_tr(val) -> str:
+    try:
+        num = float(val or 0.0)
+    except (ValueError, TypeError):
+        num = 0.0
+    return f"{num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _tarih_tr(val) -> str:
+    if not val:
+        return "-"
+    try:
+        if isinstance(val, (date, datetime)):
+            return val.strftime("%d.%m.%Y")
+        return datetime.strptime(str(val)[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
+    except ValueError:
+        return str(val)
+
+
+def _normalize_text(val) -> str:
     if val is None:
         return ""
     s = str(val).strip()
     return "" if s.lower() == "none" else s
 
 
-def _sanitize_vergi_no(val):
-    rakamlar = re.sub(r"\D", "", _normalize_text(val))
-    return rakamlar[:11]
+def _sanitize_vergi_no(val) -> str:
+    return re.sub(r"\D", "", _normalize_text(val))[:11]
 
 
-def _format_telefon(val):
+def _format_telefon(val) -> str:
     rakamlar = re.sub(r"\D", "", _normalize_text(val))
     if not rakamlar:
         return ""
-    if not rakamlar.startswith("0"):
-        rakamlar = ("0" + rakamlar)[:11]
-    else:
-        rakamlar = rakamlar[:11]
-
+    rakamlar = (rakamlar if rakamlar.startswith("0") else "0" + rakamlar)[:11]
     if len(rakamlar) <= 1:
         return "0 ("
     if len(rakamlar) <= 4:
@@ -94,326 +354,260 @@ def _format_telefon(val):
 def _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi):
     if not _normalize_text(ticari_unvan):
         return False, "Lütfen Ticari Ünvan alanını doldurun."
-
     eposta_temiz = _normalize_text(eposta)
     if eposta_temiz and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", eposta_temiz):
-        return False, "Lütfen geçerli bir e-posta adresi girin (örnek: ad@firma.com)."
-
+        return False, "Lütfen geçerli bir e-posta adresi girin."
     ilce_temiz = _normalize_text(ilce)
     if ilce_temiz and re.search(r"[0-9\u0660-\u0669\u06F0-\u06F9]", ilce_temiz):
         return False, "İlçe alanına rakam girilemez."
-
     vd_temiz = _normalize_text(vergi_dairesi)
     if vd_temiz and re.search(r"[0-9\u0660-\u0669\u06F0-\u06F9]", vd_temiz):
         return False, "Vergi Dairesi alanına rakam girilemez."
-
     return True, ""
 
 
-def _canli_tel_ve_vno_aktif_et():
-    components.html(
-        """
-        <script>
-        (function() {
-            const doc = window.parent.document;
+def _format_acik_adres(row: dict) -> str:
+    parcalar = []
+    for etiket, alan in (
+        ("Mah.", "mahalle"),
+        ("Cad.", "cadde"),
+        ("Sok.", "sokak"),
+        ("No:", "kapi_no"),
+    ):
+        deger = baslik_harfleri_buyut(_normalize_text(row.get(alan)))
+        if deger:
+            parcalar.append(f"{etiket} {deger}" if etiket == "No:" else f"{deger} {etiket}")
+    il_ilce = "/".join(
+        p for p in (
+            baslik_harfleri_buyut(_normalize_text(row.get("ilce"))),
+            baslik_harfleri_buyut(_normalize_text(row.get("il"))),
+        ) if p
+    )
+    if il_ilce:
+        parcalar.append(il_ilce)
+    return " ".join(parcalar) if parcalar else (_normalize_text(row.get("adres")) or "-")
 
-            function nativeInputSet(input, value) {
-                const proto = window.HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-                if (setter) setter.call(input, value);
-                else input.value = value;
-                if (input._valueTracker) input._valueTracker.setValue("");
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-            }
 
-            function formatTelStr(raw) {
-                let digits = String(raw || "").replace(/\\D/g, "");
-                if (!digits) return "";
-                if (!digits.startsWith("0")) {
-                    digits = ("0" + digits).slice(0, 11);
-                } else {
-                    digits = digits.slice(0, 11);
-                }
-                if (digits.length <= 1) return "0 (";
-                if (digits.length <= 4) return "0 (" + digits.slice(1);
-                if (digits.length <= 7) return "0 (" + digits.slice(1, 4) + ") " + digits.slice(4);
-                if (digits.length <= 9) return "0 (" + digits.slice(1, 4) + ") " + digits.slice(4, 7) + " " + digits.slice(7);
-                return "0 (" + digits.slice(1, 4) + ") " + digits.slice(4, 7) + " " + digits.slice(7, 9) + " " + digits.slice(9, 11);
-            }
+def sonraki_cari_kodu() -> str:
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT cari_kodu FROM public.cariler WHERE cari_kodu LIKE 'CRI-%' ORDER BY id DESC LIMIT 1")
+        row = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+    sira = 1
+    if row and row.get("cari_kodu"):
+        parca = str(row["cari_kodu"]).split("-")
+        if len(parca) == 2 and parca[1].isdigit():
+            sira = int(parca[1]) + 1
+    return f"CRI-{sira:04d}"
 
-            function formatTelInput(e) {
-                if (e.isTrusted === false) return;
-                const input = e.target;
-                const raw = String(input.value || "");
-                const digits = raw.replace(/\\D/g, "");
 
-                if (!digits) {
-                    if (input.value !== "") nativeInputSet(input, "");
-                    return;
-                }
+@st.cache_data(ttl=300)
+def get_cari_ozet_ve_liste():
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT
+                COUNT(*) AS cari_adedi,
+                COALESCE(SUM(CASE WHEN COALESCE(bakiye, 0) > 0 THEN bakiye ELSE 0 END), 0) AS alacak_toplam,
+                COALESCE(SUM(CASE WHEN COALESCE(bakiye, 0) < 0 THEN ABS(bakiye) ELSE 0 END), 0) AS borc_toplam,
+                COALESCE(SUM(COALESCE(bakiye, 0)), 0) AS net_bakiye
+            FROM public.cariler
+            """
+        )
+        ozet = dict(cur.fetchone() or {})
+        cur.execute("SELECT * FROM public.cariler ORDER BY id DESC")
+        cariler = [dict(r) for r in cur.fetchall()]
+        for c in cariler:
+            unvan = (
+                _normalize_text(c.get("ticari_unvan"))
+                or _normalize_text(c.get("unvan"))
+                or _normalize_text(c.get("cari_adi"))
+            )
+            c["unvan"] = baslik_harfleri_buyut(unvan)
+            c["grup_etkin"] = (
+                _normalize_text(c.get("grubu"))
+                or _normalize_text(c.get("grup"))
+                or "GENEL"
+            ).upper()
+        return (
+            int(ozet.get("cari_adedi") or 0),
+            float(ozet.get("alacak_toplam") or 0.0),
+            float(ozet.get("borc_toplam") or 0.0),
+            float(ozet.get("net_bakiye") or 0.0),
+            cariler,
+        )
+    finally:
+        cur.close()
+        conn.close()
 
-                const prevLen = raw.length;
-                const caret = typeof input.selectionStart === "number" ? input.selectionStart : prevLen;
-                const formatted = formatTelStr(raw);
 
-                if (input.value !== formatted) {
-                    nativeInputSet(input, formatted);
-                    try {
-                        const nextPos = Math.max(0, Math.min(formatted.length, caret + (formatted.length - prevLen)));
-                        input.setSelectionRange(nextPos, nextPos);
-                    } catch (_) {}
-                }
-            }
+def cari_kaydet_veya_guncelle(veri: dict, duzenlenen_id=None):
+    valid, err = _validate_cari_fields(
+        veri.get("unvan"),
+        veri.get("eposta"),
+        veri.get("ilce"),
+        veri.get("vergi_dairesi"),
+    )
+    if not valid:
+        return False, err
 
-            function formatVnoInput(e) {
-                if (e.isTrusted === false) return;
-                const input = e.target;
-                const cleaned = String(input.value || "").replace(/\\D/g, "").slice(0, 11);
-                if (input.value !== cleaned) {
-                    nativeInputSet(input, cleaned);
-                }
-            }
-
-            function stripDigits(val) {
-                return String(val || "").replace(/[0-9\\u0660-\\u0669\\u06F0-\\u06F9]/g, "");
-            }
-
-            function blockDigitsKeydown(e) {
-                if (e.ctrlKey || e.metaKey || e.altKey) return;
-                if (/^[0-9]$/.test(e.key) || (e.code && e.code.startsWith("Numpad") && e.key.length === 1 && /[0-9]/.test(e.key))) {
-                    e.preventDefault();
-                }
-            }
-
-            function blockDigitsInput(e) {
-                if (e.isTrusted === false) return;
-                const input = e.target;
-                const cleaned = stripDigits(input.value);
-                if (input.value !== cleaned) {
-                    nativeInputSet(input, cleaned);
-                }
-            }
-
-            function blockDigitsPaste(e) {
-                const clipboardData = e.clipboardData || window.clipboardData;
-                if (!clipboardData) return;
-                const pasted = clipboardData.getData("text") || "";
-                const cleaned = stripDigits(pasted);
-                if (pasted !== cleaned) {
-                    e.preventDefault();
-                    const input = e.target;
-                    const start = input.selectionStart ?? input.value.length;
-                    const end = input.selectionEnd ?? input.value.length;
-                    const nextVal = stripDigits(input.value.slice(0, start) + cleaned + input.value.slice(end));
-                    nativeInputSet(input, nextVal);
-                }
-            }
-
-            function getLabelText(input) {
-                const field = input.closest('[data-testid="stTextInput"]');
-                if (!field) return "";
-                const lbl = field.querySelector("label");
-                const aria = input.getAttribute("aria-label") || "";
-                return ((lbl ? lbl.innerText : "") + " " + aria).toLowerCase().trim();
-            }
-
-            function bagla() {
-                const inputs = doc.querySelectorAll('[data-testid="stTextInput"] input');
-                inputs.forEach(input => {
-                    const lblText = getLabelText(input);
-                    if (lblText.includes("telefon") && !input.dataset.telFormatBagli) {
-                        input.dataset.telFormatBagli = "true";
-                        input.setAttribute("inputmode", "tel");
-                        input.setAttribute("maxlength", "17");
-                        input.addEventListener("beforeinput", function(e) {
-                            if (e.inputType === "deleteContentBackward" && input.value === "0 (") {
-                                e.preventDefault();
-                                nativeInputSet(input, "");
-                            }
-                        });
-                        input.addEventListener("input", formatTelInput);
-                    }
-                    if ((lblText.includes("vergi no") || lblText.includes("tckn")) && !input.dataset.vnoFormatBagli) {
-                        input.dataset.vnoFormatBagli = "true";
-                        input.setAttribute("inputmode", "numeric");
-                        input.setAttribute("maxlength", "11");
-                        input.addEventListener("input", formatVnoInput);
-                    }
-                    if ((lblText.includes("ilçe") || lblText.includes("ilce") || lblText.includes("vergi dairesi")) && !input.dataset.noDigitBagli) {
-                        input.dataset.noDigitBagli = "true";
-                        input.addEventListener("keydown", blockDigitsKeydown);
-                        input.addEventListener("input", blockDigitsInput);
-                        input.addEventListener("paste", blockDigitsPaste);
-                    }
-                });
-            }
-
-            bagla();
-            const observer = new MutationObserver(bagla);
-            observer.observe(doc.body, { childList: true, subtree: true });
-        })();
-        </script>
-        """,
-        height=0,
-        width=0,
+    unvan = baslik_harfleri_buyut(veri.get("unvan"))
+    cari_kodu = _normalize_text(veri.get("cari_kodu")) or sonraki_cari_kodu()
+    grup = (veri.get("grup") or "GENEL").upper()
+    telefon = _format_telefon(veri.get("telefon"))
+    eposta = _normalize_text(veri.get("eposta"))
+    yetkili = baslik_harfleri_buyut(veri.get("yetkili_kisi"))
+    vd = baslik_harfleri_buyut(veri.get("vergi_dairesi"))
+    vn = _sanitize_vergi_no(veri.get("vergi_no"))
+    il = baslik_harfleri_buyut(veri.get("il"))
+    ilce = baslik_harfleri_buyut(veri.get("ilce"))
+    mahalle = baslik_harfleri_buyut(veri.get("mahalle"))
+    cadde = baslik_harfleri_buyut(veri.get("cadde"))
+    sokak = baslik_harfleri_buyut(veri.get("sokak"))
+    kapi_no = _normalize_text(veri.get("kapi_no"))
+    adres = _format_acik_adres(
+        {
+            "mahalle": mahalle,
+            "cadde": cadde,
+            "sokak": sokak,
+            "kapi_no": kapi_no,
+            "ilce": ilce,
+            "il": il,
+        }
     )
 
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        if duzenlenen_id is not None:
+            cur.execute(
+                """
+                UPDATE public.cariler
+                SET cari_kodu = ?, unvan = ?, ticari_unvan = ?, grup = ?, grubu = ?,
+                    yetkili_kisi = ?, telefon = ?, eposta = ?, vergi_dairesi = ?, vergi_no = ?,
+                    il = ?, ilce = ?, mahalle = ?, cadde = ?, sokak = ?, kapi_no = ?,
+                    adres = ?, guncelleme_tarihi = CURRENT_DATE
+                WHERE id = ?
+                """,
+                (
+                    cari_kodu, unvan, unvan, grup.title(), grup,
+                    yetkili, telefon, eposta, vd, vn,
+                    il, ilce, mahalle, cadde, sokak, kapi_no,
+                    adres, int(duzenlenen_id),
+                ),
+            )
+            msg = f"{unvan} ({cari_kodu}) güncellendi."
+        else:
+            cur.execute(
+                """
+                INSERT INTO public.cariler (
+                    cari_kodu, unvan, ticari_unvan, grup, grubu,
+                    yetkili_kisi, telefon, eposta, vergi_dairesi, vergi_no,
+                    il, ilce, mahalle, cadde, sokak, kapi_no, adres, bakiye, guncelleme_tarihi
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_DATE)
+                """,
+                (
+                    cari_kodu, unvan, unvan, grup.title(), grup,
+                    yetkili, telefon, eposta, vd, vn,
+                    il, ilce, mahalle, cadde, sokak, kapi_no, adres,
+                ),
+            )
+            msg = f"{unvan} ({cari_kodu}) kaydedildi."
+        conn.commit()
+        get_cari_ozet_ve_liste.clear()
+        return True, msg
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        return False, f"Veritabanı kısıt hatası ({cari_kodu}): {exc}"
+    except Exception as exc:
+        conn.rollback()
+        hata = str(exc).lower()
+        if "unique" in hata or "duplicate" in hata:
+            return False, f"{cari_kodu} cari kodu zaten kayıtlı."
+        return False, f"Kayıt sırasında hata oluştu: {exc}"
+    finally:
+        cur.close()
+        conn.close()
 
-def _cari_oneri_ve_buyuk_harf_aktif_et(cari_onerileri):
-    cari_js = json.dumps(cari_onerileri if isinstance(cari_onerileri, list) else [], ensure_ascii=False)
+
+def cari_sil(cari_id: int):
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT unvan FROM public.cariler WHERE id = ?", (int(cari_id),))
+        row = cur.fetchone()
+        ad = (row or {}).get("unvan") or "Cari"
+        cur.execute("DELETE FROM public.cariler WHERE id = ?", (int(cari_id),))
+        conn.commit()
+        get_cari_ozet_ve_liste.clear()
+        return True, f"{ad} silindi."
+    except Exception as exc:
+        conn.rollback()
+        return False, f"Silme sırasında hata oluştu: {exc}"
+    finally:
+        cur.close()
+        conn.close()
+
+
+def cari_oneri_listesini_aktif_et(cariler):
+    veri = json.dumps(
+        [
+            {"ad": str(c.get("unvan") or ""), "kod": str(c.get("cari_kodu") or "")}
+            for c in cariler if c.get("unvan")
+        ],
+        ensure_ascii=False,
+    ).replace("<", "\\u003c")
     components.html(
         f"""
         <script>
         (function() {{
             const doc = window.parent.document;
-            const cariList = {cari_js};
-
-            if (!doc.getElementById("acilir-oneri-stil-cari")) {{
-                const style = doc.createElement("style");
-                style.id = "acilir-oneri-stil-cari";
-                style.textContent = `
-                    .acilir-oneri-menu {{
-                        position: fixed !important;
-                        z-index: 99998 !important;
-                        background: #2c3e50 !important;
-                        border: 1px solid #4a587f !important;
-                        border-radius: 10px !important;
-                        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.35) !important;
-                        max-height: 220px !important;
-                        overflow-y: auto !important;
-                        padding: 4px 0 !important;
-                    }}
-                    .acilir-oneri-oge {{
-                        padding: 8px 12px !important;
-                        cursor: pointer !important;
-                        color: #f8fafc !important;
-                        border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-                        font-size: 12.5px !important;
-                    }}
-                    .acilir-oneri-oge:hover {{ background: #164e63 !important; }}
-                    .acilir-oneri-baslik {{ font-weight: 700 !important; display: block !important; }}
-                    .acilir-oneri-alt {{ font-size: 11px !important; color: #cbd5e1 !important; display: block !important; }}
-                `;
-                doc.head.appendChild(style);
-            }}
-
-            function trKucuk(s) {{
-                return String(s || "").replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
-            }}
-
-            function trBaslik(str) {{
-                return String(str || "")
-                    .split(/(\\s+)/)
-                    .map(parca => {{
-                        if (/^\\s+$/.test(parca) || !parca) return parca;
-                        const low = parca
-                            .replace(/İ/g, "i")
-                            .replace(/I/g, "ı")
-                            .toLocaleLowerCase("tr-TR");
-                        const ilk = low.charAt(0);
-                        const ilkBuyuk = ilk === "i" ? "İ" : (ilk === "ı" ? "I" : ilk.toLocaleUpperCase("tr-TR"));
-                        return ilkBuyuk + low.slice(1);
-                    }})
-                    .join("");
-            }}
-
-            function nativeDegerAta(inp, val) {{
-                const proto = window.HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-                if (setter) setter.call(inp, val);
-                else inp.value = val;
-                if (inp._valueTracker) inp._valueTracker.setValue("");
-                inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
-            }}
-
-            function kapat() {{
-                const m = doc.getElementById("aktif-acilir-oneri-menu-cari");
-                if (m) m.remove();
-            }}
-
-            function goster(inp) {{
+            const list = {veri};
+            const sahip = 'cari-eslesik-oneri';
+            if (doc.defaultView[sahip]) {{ doc.defaultView[sahip].list = list; return; }}
+            const durum = {{ list }};
+            doc.defaultView[sahip] = durum;
+            function kapat() {{ doc.getElementById('cari-oneri-menu')?.remove(); }}
+            function kucuk(s) {{ return String(s || '').replace(/İ/g,'i').replace(/I/g,'ı').toLocaleLowerCase('tr-TR'); }}
+            doc.addEventListener('pointerdown', e => {{
+                const m = doc.getElementById('cari-oneri-menu');
+                if (m && !m.contains(e.target)) kapat();
+            }}, true);
+            doc.addEventListener('input', e => {{
+                const el = e.target;
+                if (!el || el.getAttribute('placeholder') !== '🔍 Ara...') return;
                 kapat();
-                const q = trKucuk(inp.value).trim();
+                const q = kucuk(el.value).trim();
                 if (!q) return;
-                const eslesen = cariList.filter(x =>
-                    trKucuk(x.unvan).includes(q) ||
-                    trKucuk(x.kod).includes(q) ||
-                    trKucuk(x.yetkili).includes(q) ||
-                    trKucuk(x.konum).includes(q)
-                ).slice(0, 8);
+                const eslesen = durum.list.filter(x => kucuk(x.ad).includes(q) || kucuk(x.kod).includes(q)).slice(0, 6);
                 if (!eslesen.length) return;
-
-                const rect = inp.getBoundingClientRect();
-                if (!rect.width) return;
-
-                const menu = doc.createElement("div");
-                menu.id = "aktif-acilir-oneri-menu-cari";
-                menu.className = "acilir-oneri-menu";
-                menu.style.left = Math.max(8, rect.left) + "px";
-                menu.style.top = (rect.bottom + 4) + "px";
-                menu.style.width = Math.max(rect.width, 240) + "px";
-
-                eslesen.forEach(item => {{
-                    const div = doc.createElement("div");
-                    div.className = "acilir-oneri-oge";
-                    div.innerHTML = `<span class="acilir-oneri-baslik">${{item.unvan}}</span><span class="acilir-oneri-alt">${{item.kod}} • ${{item.grup}}</span>`;
-                    div.addEventListener("pointerdown", e => {{
-                        e.preventDefault();
-                        nativeDegerAta(inp, item.unvan);
+                const r = el.getBoundingClientRect();
+                const menu = doc.createElement('div');
+                menu.id = 'cari-oneri-menu';
+                menu.style.cssText = `position:fixed;z-index:99998;left:${{r.left}}px;top:${{r.bottom+4}}px;width:${{Math.max(r.width,220)}}px;background:#2c3e50;color:#fff;border-radius:8px;overflow:hidden;box-shadow:0 10px 24px rgba(15,23,42,.3)`;
+                eslesen.forEach(x => {{
+                    const b = doc.createElement('button');
+                    b.type = 'button';
+                    b.style.cssText = 'display:block;width:100%;padding:7px 10px;border:0;border-bottom:1px solid rgba(255,255,255,.1);background:transparent;color:#fff;text-align:left;font-size:12px;cursor:pointer';
+                    b.textContent = `${{x.ad}} (${{x.kod}})`;
+                    b.addEventListener('pointerdown', ev => ev.preventDefault());
+                    b.addEventListener('click', () => {{
+                        const setter = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, 'value').set;
+                        setter.call(el, x.ad);
+                        el.dispatchEvent(new window.parent.Event('input', {{ bubbles: true }}));
                         kapat();
                     }});
-                    menu.appendChild(div);
+                    menu.appendChild(b);
                 }});
                 doc.body.appendChild(menu);
-            }}
-
-            function bagla() {{
-                doc.querySelectorAll('[data-testid="stTextInput"] input').forEach(inp => {{
-                    const wrap = inp.closest('[data-testid="stTextInput"]');
-                    const lbl = wrap ? wrap.querySelector("label") : null;
-                    const lblText = lbl ? lbl.textContent : "";
-                    const ph = inp.getAttribute("placeholder") || "";
-
-                    const buyukHarfHedefi =
-                        lblText.includes("Ticari Ünvan") ||
-                        lblText.includes("Yetkili Kişi") ||
-                        lblText.includes("Mahalle") ||
-                        lblText.includes("Cadde") ||
-                        lblText.includes("Sokak") ||
-                        lblText.includes("İlçe") ||
-                        lblText.includes("Vergi Dairesi") ||
-                        ph.includes("Ara");
-
-                    if (!buyukHarfHedefi || inp.dataset.cariOneriBagli) return;
-                    inp.dataset.cariOneriBagli = "true";
-
-                    inp.addEventListener("input", () => {{
-                        const bas = inp.selectionStart ?? inp.value.length;
-                        const son = inp.selectionEnd ?? inp.value.length;
-                        const yeni = trBaslik(inp.value);
-                        if (yeni !== inp.value) {{
-                            nativeDegerAta(inp, yeni);
-                            try {{ inp.setSelectionRange(bas, son); }} catch (_) {{}}
-                        }}
-                        if (ph.includes("Ara")) goster(inp);
-                    }});
-                    inp.addEventListener("focus", () => {{
-                        if (ph.includes("Ara")) goster(inp);
-                    }});
-                }});
-            }}
-
-            if (!doc.body.dataset.cariOneriGlobal) {{
-                doc.body.dataset.cariOneriGlobal = "true";
-                doc.addEventListener("pointerdown", e => {{
-                    const m = doc.getElementById("aktif-acilir-oneri-menu-cari");
-                    if (m && !m.contains(e.target) && e.target.tagName !== "INPUT") kapat();
-                }}, true);
-            }}
-
-            bagla();
-            const obs = new MutationObserver(bagla);
-            obs.observe(doc.body, {{ childList: true, subtree: true }});
+            }});
         }})();
         </script>
         """,
@@ -422,352 +616,124 @@ def _cari_oneri_ve_buyuk_harf_aktif_et(cari_onerileri):
     )
 
 
-def _get_table_columns(c):
-    c.execute(
-        """
-        SELECT column_name
-        FROM information_schema.columns
-        WHERE table_schema = 'public' AND table_name = 'cariler'
-        """
-    )
-    return {row[0]: row[0] for row in c.fetchall()}
+def cari_canli_bicim_aktif_et():
+    components.html(
+        r"""
+        <script>
+        (function () {
+            const doc = window.parent.document;
+            if (doc.defaultView['cari-canli-bicim']) return;
+            doc.defaultView['cari-canli-bicim'] = true;
 
+            const baslikAlanlari = [
+                "Ticari Ünvan *",
+                "Yetkili Kişi",
+                "Mahalle",
+                "Cadde",
+                "Sokak",
+                "İlçe",
+                "Vergi Dairesi",
+            ];
 
-def init_cari_db():
-    with _get_conn() as conn:
-        with conn.cursor() as c:
-            mevcut_sutunlar = _get_table_columns(c)
-            if not mevcut_sutunlar:
-                return
-            if "ticari_unvan" in mevcut_sutunlar:
-                c.execute(
-                    "UPDATE public.cariler SET ticari_unvan = '' WHERE LOWER(TRIM(COALESCE(ticari_unvan, ''))) = 'none'"
-                )
-            if "unvan" in mevcut_sutunlar:
-                c.execute(
-                    "UPDATE public.cariler SET unvan = '' WHERE LOWER(TRIM(COALESCE(unvan, ''))) = 'none'"
-                )
-            if {"unvan", "ticari_unvan"}.issubset(mevcut_sutunlar):
-                c.execute(
-                    """
-                    UPDATE public.cariler
-                    SET unvan = COALESCE(NULLIF(TRIM(ticari_unvan), ''), '')
-                    WHERE unvan IS NULL OR TRIM(unvan) = ''
-                    """
-                )
-                c.execute(
-                    """
-                    UPDATE public.cariler
-                    SET ticari_unvan = COALESCE(NULLIF(TRIM(unvan), ''), '')
-                    WHERE ticari_unvan IS NULL OR TRIM(ticari_unvan) = ''
-                    """
-                )
-            if {"cari_adi", "ticari_unvan"}.issubset(mevcut_sutunlar):
-                c.execute(
-                    """
-                    UPDATE public.cariler
-                    SET cari_adi = COALESCE(NULLIF(TRIM(ticari_unvan), ''), cari_adi)
-                    WHERE (cari_adi IS NULL OR TRIM(cari_adi) = '')
-                      AND COALESCE(TRIM(ticari_unvan), '') <> ''
-                    """
-                )
-        conn.commit()
+            function etiketAl(input) {
+                const wrap = input.closest('div[data-testid="stTextInput"]');
+                const lbl = wrap ? wrap.querySelector("label") : null;
+                return lbl ? lbl.textContent.trim() : "";
+            }
 
+            function baslikBuyutTr(val) {
+                const temiz = String(val || "").replace(/\s+/g, " ");
+                if (!temiz) return "";
+                return temiz.split(" ").map(kelime => {
+                    if (!kelime) return "";
+                    const kucuk = kelime.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
+                    const ilk = kucuk[0];
+                    const ilkBuyuk = ilk === "i" ? "İ" : (ilk === "ı" ? "I" : ilk.toUpperCase());
+                    return ilkBuyuk + kucuk.slice(1);
+                }).join(" ");
+            }
 
-def _generate_next_code_from_cursor(c):
-    c.execute("SELECT cari_kodu FROM public.cariler WHERE cari_kodu IS NOT NULL")
-    rows = c.fetchall()
-    used_nums = set()
-    used_codes = set()
-    max_num = 0
-    for row in rows:
-        kod = _normalize_text(row[0])
-        if kod:
-            used_codes.add(kod.upper())
-        rakamlar = "".join(filter(str.isdigit, kod))
-        if rakamlar:
-            try:
-                n = int(rakamlar)
-                used_nums.add(n)
-                if n > max_num:
-                    max_num = n
-            except Exception:
-                pass
+            function telefonFormatla(val) {
+                let rakam = String(val || "").replace(/\D/g, "");
+                if (!rakam) return "";
+                if (!rakam.startsWith("0")) rakam = "0" + rakam;
+                rakam = rakam.slice(0, 11);
+                if (rakam.length <= 1) return "0 (";
+                if (rakam.length <= 4) return `0 (${rakam.slice(1)}`;
+                if (rakam.length <= 7) return `0 (${rakam.slice(1, 4)}) ${rakam.slice(4)}`;
+                if (rakam.length <= 9) return `0 (${rakam.slice(1, 4)}) ${rakam.slice(4, 7)} ${rakam.slice(7)}`;
+                return `0 (${rakam.slice(1, 4)}) ${rakam.slice(4, 7)} ${rakam.slice(7, 9)} ${rakam.slice(9, 11)}`;
+            }
 
-    aday = max_num + 1
-    while True:
-        aday_kod = f"CR-{aday:04d}"
-        if aday not in used_nums and aday_kod.upper() not in used_codes:
-            return aday_kod
-        aday += 1
+            function nativeSet(input, yeniDeger) {
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+                if (setter) setter.call(input, yeniDeger);
+                else input.value = yeniDeger;
+                if (input._valueTracker) input._valueTracker.setValue("");
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            }
 
+            function isle(e) {
+                if (!e || e.isTrusted === false) return;
+                const input = e.target;
+                if (!input || input.tagName !== "INPUT") return;
+                const etiket = etiketAl(input);
+                if (!etiket) return;
 
-def get_next_cari_kodu():
-    with _get_conn() as conn:
-        with conn.cursor() as c:
-            return _generate_next_code_from_cursor(c)
-
-
-def get_all_cariler():
-    with _get_conn() as conn:
-        df = pd.read_sql_query("SELECT * FROM public.cariler ORDER BY id DESC", conn)
-    if not df.empty:
-        if "ticari_unvan" not in df.columns:
-            if "cari_adi" in df.columns:
-                df["ticari_unvan"] = df["cari_adi"]
-            elif "unvan" in df.columns:
-                df["ticari_unvan"] = df["unvan"]
-        else:
-            df["ticari_unvan"] = df.apply(
-                lambda r: (
-                    _normalize_text(r.get("ticari_unvan"))
-                    or _normalize_text(r.get("cari_adi"))
-                    or _normalize_text(r.get("unvan"))
-                ),
-                axis=1,
-            )
-        for col, default in [
-            ("grubu", "GENEL"),
-            ("yetkili_kisi", ""),
-            ("vergi_dairesi", ""),
-            ("vergi_no", ""),
-            ("telefon", ""),
-            ("eposta", ""),
-            ("il", ""),
-            ("ilce", ""),
-            ("mahalle", ""),
-            ("cadde", ""),
-            ("sokak", ""),
-            ("kapi_no", ""),
-            ("bakiye", 0.0),
-        ]:
-            if col not in df.columns:
-                df[col] = default
-    return df
-
-
-def add_cari(
-    cari_kodu,
-    grubu,
-    ticari_unvan,
-    yetkili_kisi,
-    vergi_dairesi,
-    vergi_no,
-    telefon,
-    eposta,
-    il,
-    ilce,
-    mahalle,
-    cadde,
-    sokak,
-    kapi_no,
-):
-    valid, err = _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi)
-    if not valid:
-        return False, err
-
-    try:
-        with _get_conn() as conn:
-            with conn.cursor() as c:
-                unvan_temiz = baslik_harfleri_buyut(ticari_unvan)
-                mevcut_sutunlar = _get_table_columns(c)
-                has_unvan = "unvan" in mevcut_sutunlar
-                has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
-                has_cari_adi = "cari_adi" in mevcut_sutunlar
-
-                kod_adayi = _normalize_text(cari_kodu) or _generate_next_code_from_cursor(c)
-                last_err = None
-
-                for _ in range(100):
-                    try:
-                        alan_degerleri = {
-                            "cari_kodu": kod_adayi,
-                            "grubu": _normalize_text(grubu) or "GENEL",
-                            "yetkili_kisi": baslik_harfleri_buyut(yetkili_kisi),
-                            "vergi_dairesi": baslik_harfleri_buyut(vergi_dairesi),
-                            "vergi_no": _sanitize_vergi_no(vergi_no),
-                            "telefon": _format_telefon(telefon),
-                            "eposta": _normalize_text(eposta),
-                            "il": baslik_harfleri_buyut(il),
-                            "ilce": baslik_harfleri_buyut(ilce),
-                            "mahalle": baslik_harfleri_buyut(mahalle),
-                            "cadde": baslik_harfleri_buyut(cadde),
-                            "sokak": baslik_harfleri_buyut(sokak),
-                            "kapi_no": _normalize_text(kapi_no),
-                            "bakiye": 0.0,
-                        }
-                        if has_cari_adi:
-                            alan_degerleri["cari_adi"] = unvan_temiz
-                        if has_ticari_unvan:
-                            alan_degerleri["ticari_unvan"] = unvan_temiz
-                        if has_unvan:
-                            alan_degerleri["unvan"] = unvan_temiz
-
-                        kolon_adlari = [k for k in alan_degerleri.keys() if k in mevcut_sutunlar]
-                        placeholders = ", ".join(["%s"] * len(kolon_adlari))
-                        kolon_sql = ", ".join(kolon_adlari)
-                        params = [alan_degerleri[k] for k in kolon_adlari]
-
-                        c.execute("SAVEPOINT sp_cari_insert")
-                        c.execute(
-                            f"INSERT INTO public.cariler ({kolon_sql}) VALUES ({placeholders})",
-                            params,
-                        )
-                        c.execute("RELEASE SAVEPOINT sp_cari_insert")
-                        conn.commit()
-                        return True, f"Cari hesap başarıyla kaydedildi. (Cari Kodu: {kod_adayi})"
-                    except pg_errors.UniqueViolation as e:
-                        c.execute("ROLLBACK TO SAVEPOINT sp_cari_insert")
-                        last_err = str(e)
-                        kod_adayi = _generate_next_code_from_cursor(c)
-                    except psycopg.IntegrityError as e:
-                        c.execute("ROLLBACK TO SAVEPOINT sp_cari_insert")
-                        return False, f"Kayıt kısıtlaması hatası: {e}"
-                return False, f"Otomatik cari kodu üretilemedi! ({last_err or 'Bilinmeyen çakışma'})"
-    except Exception as e:
-        return False, f"Hata oluştu: {e}"
-
-
-def update_cari(
-    cari_id,
-    cari_kodu,
-    grubu,
-    ticari_unvan,
-    yetkili_kisi,
-    vergi_dairesi,
-    vergi_no,
-    telefon,
-    eposta,
-    il,
-    ilce,
-    mahalle,
-    cadde,
-    sokak,
-    kapi_no,
-):
-    valid, err = _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi)
-    if not valid:
-        return False, err
-
-    try:
-        with _get_conn() as conn:
-            with conn.cursor() as c:
-                unvan_temiz = baslik_harfleri_buyut(ticari_unvan)
-                mevcut_sutunlar = _get_table_columns(c)
-                has_unvan = "unvan" in mevcut_sutunlar
-                has_ticari_unvan = "ticari_unvan" in mevcut_sutunlar
-                has_cari_adi = "cari_adi" in mevcut_sutunlar
-
-                guncel_alanlar = {
-                    "cari_kodu": _normalize_text(cari_kodu),
-                    "grubu": _normalize_text(grubu) or "GENEL",
-                    "yetkili_kisi": baslik_harfleri_buyut(yetkili_kisi),
-                    "vergi_dairesi": baslik_harfleri_buyut(vergi_dairesi),
-                    "vergi_no": _sanitize_vergi_no(vergi_no),
-                    "telefon": _format_telefon(telefon),
-                    "eposta": _normalize_text(eposta),
-                    "il": baslik_harfleri_buyut(il),
-                    "ilce": baslik_harfleri_buyut(ilce),
-                    "mahalle": baslik_harfleri_buyut(mahalle),
-                    "cadde": baslik_harfleri_buyut(cadde),
-                    "sokak": baslik_harfleri_buyut(sokak),
-                    "kapi_no": _normalize_text(kapi_no),
+                if (etiket === "Telefon") {
+                    input.setAttribute("inputmode", "tel");
+                    const fmt = telefonFormatla(input.value);
+                    if (fmt !== input.value) nativeSet(input, fmt);
+                    return;
                 }
-                if has_cari_adi:
-                    guncel_alanlar["cari_adi"] = unvan_temiz
-                if has_ticari_unvan:
-                    guncel_alanlar["ticari_unvan"] = unvan_temiz
-                if has_unvan:
-                    guncel_alanlar["unvan"] = unvan_temiz
 
-                kolon_adlari = [k for k in guncel_alanlar.keys() if k in mevcut_sutunlar]
-                set_sql = ", ".join([f"{k}=%s" for k in kolon_adlari])
-                params = [guncel_alanlar[k] for k in kolon_adlari] + [cari_id]
+                if (baslikAlanlari.some(h => etiket.includes(h))) {
+                    const fmt = e.type === "blur"
+                        ? baslikBuyutTr(input.value).trim()
+                        : baslikBuyutTr(input.value);
+                    if (fmt !== input.value) nativeSet(input, fmt);
+                }
+            }
 
-                c.execute(f"UPDATE public.cariler SET {set_sql} WHERE id=%s", params)
-            conn.commit()
-        return True, "Cari hesap güncellendi."
-    except pg_errors.UniqueViolation:
-        return False, "Bu cari kodu başka bir kayıtta kullanılıyor!"
-    except psycopg.IntegrityError as e:
-        return False, f"Güncelleme kısıtlaması hatası: {e}"
-    except Exception as e:
-        return False, f"Güncelleme hatası: {e}"
-
-
-def delete_cari(cari_id):
-    with _get_conn() as conn:
-        with conn.cursor() as c:
-            c.execute("DELETE FROM public.cariler WHERE id=%s", (cari_id,))
-        conn.commit()
-
-
-def format_tl(val):
-    try:
-        v = float(val)
-    except Exception:
-        v = 0.0
-    s = f"{abs(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"₺ {s}"
-
-
-def _format_acik_adres(row):
-    mah = baslik_harfleri_buyut(_normalize_text(row.get("mahalle")))
-    cad = baslik_harfleri_buyut(_normalize_text(row.get("cadde")))
-    sok = baslik_harfleri_buyut(_normalize_text(row.get("sokak")))
-    no = _normalize_text(row.get("kapi_no"))
-    ilce = baslik_harfleri_buyut(_normalize_text(row.get("ilce")))
-    il = baslik_harfleri_buyut(_normalize_text(row.get("il")))
-
-    parcalar = []
-    if mah:
-        parcalar.append(f"{mah} Mah.")
-    if cad:
-        parcalar.append(f"{cad} Cad.")
-    if sok:
-        parcalar.append(f"{sok} Sok.")
-    if no:
-        parcalar.append(f"No: {no}")
-
-    il_ilce = "/".join([p for p in [ilce, il] if p])
-    if il_ilce:
-        parcalar.append(il_ilce)
-
-    return " ".join(parcalar) if parcalar else "-"
-
-
-def _cari_detay_icerigi_ciz(row_dict: dict):
-    grp = _normalize_text(row_dict.get("grubu")).upper() or "GENEL"
-    unvan = baslik_harfleri_buyut(
-        _normalize_text(row_dict.get("ticari_unvan"))
-        or _normalize_text(row_dict.get("cari_adi"))
-        or _normalize_text(row_dict.get("unvan"))
-        or "İsimsiz Cari"
+            doc.addEventListener("input", isle, true);
+            doc.addEventListener("blur", isle, true);
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
     )
-    bakiye = float(row_dict.get("bakiye") or 0.0)
-    bakiye_etiket = (
-        f"{format_tl(bakiye)} Alacak"
-        if bakiye > 0
-        else (f"{format_tl(bakiye)} Borç" if bakiye < 0 else "₺ 0,00")
-    )
+
+
+def _cari_detay_icerigi_ciz(cari: dict):
+    unvan = _html_escape(baslik_harfleri_buyut(cari.get("unvan") or "-"))
+    kod = _html_escape(cari.get("cari_kodu") or "-")
+    yetkili = _html_escape(baslik_harfleri_buyut(cari.get("yetkili_kisi") or "-"))
+    tel = _html_escape(cari.get("telefon") or "-")
+    eposta = _html_escape(cari.get("eposta") or "-")
+    vd = _html_escape(cari.get("vergi_dairesi") or "-")
+    vn = _html_escape(cari.get("vergi_no") or "-")
+    adres = _html_escape(_format_acik_adres(cari))
+    bakiye = float(cari.get("bakiye") or 0.0)
+    durum = "Alacak" if bakiye > 0 else ("Borç" if bakiye < 0 else "Dengede")
 
     st.markdown(
         f"""
-        <div style="display:flex; justify-content:space-between; border-bottom:1px dashed #cbd5e1; padding-bottom:8px; margin-bottom:10px; gap:8px; flex-wrap:wrap; font-size:13px;">
-            <div>
-                <div style="font-weight:700; color:#0f172a; font-size:14px;">{html.escape(unvan)}</div>
-                <div>Kod: <strong>{html.escape(_normalize_text(row_dict.get('cari_kodu')) or '-')}</strong> • Grup: <strong>{html.escape(grp)}</strong></div>
-                <div>Yetkili: <strong>{html.escape(baslik_harfleri_buyut(_normalize_text(row_dict.get('yetkili_kisi'))) or '-')}</strong></div>
-            </div>
-            <div style="text-align:right;">
-                <div>Tel: <strong>{html.escape(_normalize_text(row_dict.get('telefon')) or '-')}</strong></div>
-                <div>E-Posta: <strong>{html.escape(_normalize_text(row_dict.get('eposta')) or '-')}</strong></div>
-                <div style="color:#0f766e; font-weight:700;">{html.escape(bakiye_etiket)}</div>
-            </div>
-        </div>
-        <div style="font-size:12.5px; color:#0f172a; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px;">
-            <div><strong>Vergi:</strong> {html.escape(_normalize_text(row_dict.get('vergi_dairesi')) or '-')} / {html.escape(_normalize_text(row_dict.get('vergi_no')) or '-')}</div>
-            <div style="margin-top:4px;"><strong>Adres:</strong> {html.escape(_format_acik_adres(row_dict))}</div>
+        <div class="sg-detay-panel">
+          <div class="sg-detay-bilgi"><span>Kod: <b>{kod}</b></span><span>Ünvan: <b>{unvan}</b></span></div>
+          <div class="sg-detay-bilgi"><span>Yetkili: <b>{yetkili}</b></span><span>Tel: <b>{tel}</b></span></div>
+          <div class="sg-detay-cizgi"></div>
+          <table class="sg-detay-tablo">
+            <thead><tr><th>Alan</th><th>Bilgi</th></tr></thead>
+            <tbody>
+              <tr><td><b>E-Posta</b></td><td>{eposta}</td></tr>
+              <tr><td><b>Vergi Dairesi / No</b></td><td>{vd} / {vn}</td></tr>
+              <tr><td><b>Adres</b></td><td>{adres}</td></tr>
+            </tbody>
+          </table>
+          <table class="sg-detay-ozet"><tbody>
+            <tr><td>Bakiye ({durum})</td><td>₺ {format_tr(abs(bakiye))}</td></tr>
+          </tbody></table>
         </div>
         """,
         unsafe_allow_html=True,
@@ -775,464 +741,519 @@ def _cari_detay_icerigi_ciz(row_dict: dict):
 
 
 if hasattr(st, "dialog"):
-    @st.dialog("Cari Hesap Detayı")
-    def _cari_tam_ekran_dialog(row_dict: dict):
-        _cari_detay_icerigi_ciz(row_dict)
+    @st.dialog("Cari Kart Detayı")
+    def _cari_tam_ekran_dialog(cari: dict):
+        _cari_detay_icerigi_ciz(cari)
 
 
-def cari_tam_ekran_ac(row_dict: dict):
+def cari_tam_ekran_ac(cari: dict):
     if hasattr(st, "dialog"):
-        _cari_tam_ekran_dialog(row_dict)
+        _cari_tam_ekran_dialog(cari)
     else:
-        st.session_state["cari_tam_ekran_kayit"] = row_dict
+        st.session_state["cari_tam_ekran"] = cari
         st.rerun()
 
 
-def cari_hesaplar_bileseni():
-    init_cari_db()
-
+def apply_styles():
     st.markdown(
         """
         <style>
-        * { box-sizing: border-box !important; }
-        html, body, .stApp { background-color: #f4f6f8; overflow-x: hidden !important; max-width: 100vw !important; }
-        .main .block-container { max-width: 100% !important; padding-top: 0.75rem !important; padding-bottom: 2rem !important; padding-left: 0.75rem !important; padding-right: 0.75rem !important; }
-        .cari-hero-box { background: linear-gradient(135deg, #164e63 0%, #0f766e 100%); border-radius: 16px; padding: 15px 12px; color: #ffffff; margin-bottom: 12px; box-shadow: 0 4px 12px rgba(15, 118, 110, 0.16); }
-        .cari-hero-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-        .cari-hero-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; text-align: center; margin-top: 10px; }
-        .cari-hero-item { background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 10px; padding: 8px 4px; min-width: 0; }
-        .cari-hero-label { font-size: 10.5px; color: #ccfbf1; font-weight: 600; margin-bottom: 2px; }
-        .cari-hero-val { font-size: 15px; font-weight: 800; color: #ffffff; line-height: 1.15; }
-        .cari-header-bar { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 11px 14px; margin: 10px 0 10px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04); }
-        .form-sec-title { font-size: 13px; font-weight: 800; color: #164e63; margin: 8px 0 6px 0; }
-        div[data-testid="stForm"] label, div[data-testid="stExpander"] label { white-space: nowrap !important; font-size: 12.5px !important; }
-        div[data-testid="stForm"] div[data-baseweb="select"] span, div[data-testid="stExpander"] div[data-baseweb="select"] span { white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-size: 12.5px !important; }
-        .badge-musteri { display: inline-block; background: #278046; color: #ffffff; font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 6px; }
-        .badge-tedarikci { display: inline-block; background: #b5891d; color: #ffffff; font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 6px; }
-        .badge-genel { display: inline-block; background: #164e63; color: #ffffff; font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 6px; }
-        .cari-title { font-size: 14px; font-weight: 800; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .cari-loc { font-size: 12px; color: #475569; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .bal-alacak { display: inline-block; background: #e6f4ea; color: #1e6e3a; font-size: 11px; font-weight: 800; padding: 3px 7px; border-radius: 6px; white-space: nowrap; }
-        .bal-borc { display: inline-block; background: #fce8e6; color: #b3261e; font-size: 11px; font-weight: 800; padding: 3px 7px; border-radius: 6px; white-space: nowrap; }
-        .bal-notr { display: inline-block; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 700; padding: 3px 7px; border-radius: 6px; white-space: nowrap; }
-        .ozet-tablo-wrap { width: 100%; overflow-x: auto; border-radius: 10px; border: 1px solid #e2e8f0; background: #ffffff; margin-top: 6px; margin-bottom: 10px; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08); -webkit-overflow-scrolling: touch; }
-        .ozet-tablo { width: 100%; border-collapse: collapse; font-size: 12px; background: #ffffff; }
-        .ozet-tablo thead tr { background-color: #164e63; color: #ffffff; text-align: left; }
-        .ozet-tablo th, .ozet-tablo td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; color: #0f172a; vertical-align: top; }
-        .ozet-tablo th { color: #ffffff; font-weight: 700; }
-        .ozet-tablo tbody tr:nth-child(even) { background-color: #f8fafc; }
-        .ozet-tablo tbody tr:hover { background-color: #f0fdfa; }
-        .ozet-liste-ozet-kutu { margin-top: 8px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; justify-content: flex-end; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04); }
-        .sub-meta { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
-        .num-col { text-align: right !important; font-variant-numeric: tabular-nums; }
-        div[data-testid="stFormSubmitButton"] > button { background-color: #164e63 !important; color: #ffffff !important; border: none !important; border-radius: 10px !important; font-weight: 700 !important; padding: 0.55rem 0.9rem !important; }
-        div[data-testid="stFormSubmitButton"] > button:hover { background-color: #0f766e !important; color: #ffffff !important; }
-        div[class*="st-key-kart_duzenle_"], div[class*="st-key-kart_tam_ekran_"] { display: flex !important; justify-content: flex-end !important; align-items: center !important; }
-        div[class*="st-key-kart_duzenle_"] button, div[class*="st-key-kart_tam_ekran_"] button { background-color: #f8fafc !important; border: 1px solid #cbd5e1 !important; border-radius: 10px !important; padding: 6px 6px !important; min-height: 36px !important; height: 36px !important; font-size: 14px !important; line-height: 1 !important; width: 34px !important; min-width: 34px !important; max-width: 34px !important; }
-        @media screen and (max-width: 480px) {
-            .main .block-container { padding-left: 6px !important; padding-right: 6px !important; padding-top: 8px !important; }
-            [data-testid="stHorizontalBlock"] { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; gap: 4px !important; }
-            [data-testid="stHorizontalBlock"] > div { flex: 1 1 0 !important; min-width: 0 !important; }
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_duzenle_"]),
-            [data-testid="stHorizontalBlock"] > div:has(div[class*="st-key-kart_tam_ekran_"]) { flex: 0 0 auto !important; min-width: 34px !important; }
-            div[class*="st-key-kart_duzenle_"] button, div[class*="st-key-kart_tam_ekran_"] button { width: 32px !important; min-width: 32px !important; max-width: 32px !important; font-size: 12px !important; padding: 4px !important; }
-            .cari-hero-box { padding: 11px 8px !important; border-radius: 12px !important; }
-            .cari-hero-label { font-size: 9px !important; }
-            .cari-hero-val { font-size: 12px !important; }
-            .ozet-tablo { min-width: 600px !important; font-size: 10px !important; }
-            .ozet-tablo th, .ozet-tablo td { padding: 5px 6px !important; }
-            div[data-testid="stTextInput"] input, div[data-baseweb="select"] > div { font-size: 12px !important; }
-            div.stButton > button:not([class*="kart_duzenle"]):not([class*="kart_tam_ekran"]),
-            div[data-testid="stFormSubmitButton"] > button { width: 100% !important; min-width: 0 !important; font-size: 10px !important; padding: 6px 2px !important; white-space: nowrap !important; }
+        *, *::before, *::after { box-sizing: border-box !important; }
+        html, body, .stApp { overflow-x: hidden !important; max-width: 100vw !important; background-color: #f4f6f8; }
+        .main .block-container { padding-bottom: 5.5rem !important; }
+        input, select, textarea { font-size: 16px !important; }
+        div[data-testid="stVerticalBlock"] > div { gap: 0.42rem; }
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            gap: 0.35rem !important;
         }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="column"],
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0% !important;
+            width: 0 !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            align-self: flex-start !important;
+        }
+
+        /* HERO & HEADER */
+        .sg-hero-box {
+            background: linear-gradient(135deg, #164e63 0%, #0f766e 100%);
+            border-radius: 16px;
+            padding: 14px 12px;
+            color: #ffffff;
+            margin-bottom: 10px;
+            box-shadow: 0 4px 12px rgba(15, 118, 110, 0.16);
+            width: 100%;
+            min-width: 0;
+        }
+        .sg-hero-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 10px; align-items: center; }
+        .sg-hero-col {
+            text-align: center;
+            background: rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 10px;
+            padding: 8px 4px;
+            min-width: 0;
+        }
+        .sg-hero-lbl { font-size: 10.5px; color: #ccfbf1; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .sg-hero-val { font-size: 13.5px; font-weight: 700; letter-spacing: -0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .sg-header-bar {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 10px 14px;
+            margin-bottom: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+        }
+
+        /* FORM ALANLARI */
+        div[data-testid="stTextInput"] label,
+        div[data-testid="stSelectbox"] label {
+            font-size: 0.74rem !important;
+            font-weight: 600 !important;
+            color: #334155 !important;
+            margin-bottom: 2px !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }
+        div[data-testid="stTextInput"] input {
+            padding: 0.38rem 0.48rem !important;
+            border-radius: 8px !important;
+            border: 1px solid #cbd5e1 !important;
+            background-color: #ffffff !important;
+            min-width: 0 !important;
+        }
+        div[data-baseweb="select"] > div {
+            padding-left: 0.35rem !important;
+            padding-right: 0.35rem !important;
+            min-height: 36px !important;
+            border-radius: 8px !important;
+        }
+
+        /* ARAMA + GORUNUM */
+        div[data-testid="stHorizontalBlock"]:has([class*="st-key-cari_liste_gorunum"]) > div[data-testid="column"]:first-child,
+        div[data-testid="stHorizontalBlock"]:has([class*="st-key-cari_liste_gorunum"]) > div[data-testid="stColumn"]:first-child {
+            flex: 1 1 auto !important; width: auto !important; min-width: 0 !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has([class*="st-key-cari_liste_gorunum"]) > div[data-testid="column"]:last-child,
+        div[data-testid="stHorizontalBlock"]:has([class*="st-key-cari_liste_gorunum"]) > div[data-testid="stColumn"]:last-child {
+            flex: 0 0 118px !important; width: 118px !important; min-width: 118px !important; max-width: 118px !important;
+        }
+
+        /* BUTONLAR */
+        div.stButton > button[kind="primary"],
+        div.stButton > button[data-testid="stBaseButton-primary"] {
+            background-color: #164e63 !important; border-color: #164e63 !important; color: #ffffff !important;
+            font-weight: 700 !important; opacity: 1 !important; border-radius: 8px !important;
+        }
+        div.stButton > button[kind="primary"]:hover,
+        div.stButton > button[data-testid="stBaseButton-primary"]:hover {
+            background-color: #0f766e !important; border-color: #0f766e !important; color: #ffffff !important;
+        }
+        div.stButton > button[kind="secondary"],
+        div.stButton > button[data-testid="stBaseButton-secondary"],
+        div.stButton > button:disabled {
+            background-color: #ffffff !important; border-color: #cbd5e1 !important; color: #0f172a !important;
+            font-weight: 600 !important; opacity: 1 !important; border-radius: 8px !important;
+        }
+        div.stButton > button[kind="secondary"],
+        div.stButton > button[data-testid="stBaseButton-secondary"] {
+            height: 30px !important; min-height: 30px !important; padding: 0 6px !important; line-height: 1 !important;
+        }
+        div.stButton > button:disabled { color: #94a3b8 !important; cursor: not-allowed !important; }
+
+        /* CARI KARTLARI (faturacikisekrani_web_5 ile birebir) */
+        [class*="st-key-cari_liste_kart_"] {
+            background: linear-gradient(90deg, #c5eafb 0%, #e2f3fc 26%, #ffffff 68%) !important;
+            border: 1px solid #cfe2ee !important;
+            border-left: 4px solid #0F8A72 !important;
+            border-radius: 9px !important;
+            padding: 7px 10px !important;
+            min-height: 62px !important;
+            margin-bottom: 5px !important;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04) !important;
+        }
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stVerticalBlockBorderWrapper"] { background: transparent !important; border: 0 !important; padding: 0 !important; }
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stVerticalBlock"] { gap: 0 !important; }
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stHorizontalBlock"] { align-items: flex-start !important; gap: 6px !important; }
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stMarkdownContainer"] p { margin: 0 !important; }
+        .gecmis-kart { background: transparent !important; border: 0 !important; padding: 0 !important; margin: 0 !important; }
+        .gecmis-kart > div:first-child { font-size: .78rem; height: 19px; line-height: 19px; }
+        .gecmis-kart > div:nth-child(2) { margin-top: 6px !important; height: 16px; line-height: 16px; }
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:first-child,
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:first-child {
+            flex: 1 1 auto !important; width: auto !important; min-width: 0 !important;
+        }
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:last-child,
+        [class*="st-key-cari_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:last-child {
+            flex: 0 0 118px !important; width: 118px !important; min-width: 118px !important; max-width: 118px !important;
+            margin-left: auto !important; text-align: right !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [class*="st-key-cari_kart_sec_"] {
+            height: 19px !important; display: flex !important; justify-content: flex-end !important; align-items: flex-start !important; width: 100% !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [class*="st-key-cari_kart_sec_"] button {
+            height: 19px !important; min-height: 19px !important; max-height: 19px !important; padding: 0 !important; margin: 0 0 0 auto !important;
+            border: 0 !important; box-shadow: none !important; background: transparent !important; color: #087b74 !important;
+            font-size: .78rem !important; font-weight: 800 !important; line-height: 19px !important; white-space: nowrap !important;
+            width: auto !important; min-width: 0 !important; max-width: none !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [class*="st-key-cari_kart_sec_"] button:hover { color: #0F8A72 !important; background: transparent !important; }
+        .gecmis-tarih {
+            font-size: .69rem !important; color: #64748b !important; text-align: right !important;
+            width: 100% !important; white-space: nowrap !important; height: 16px !important; line-height: 16px !important; margin: 6px 0 0 !important;
+        }
+        @media screen and (max-width: 480px) {
+            [class*="st-key-cari_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:last-child,
+            [class*="st-key-cari_liste_kart_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:last-child {
+                flex: 0 0 112px !important; width: 112px !important; min-width: 112px !important; max-width: 112px !important;
+            }
+            [class*="st-key-cari_liste_kart_"] [class*="st-key-cari_kart_sec_"] button { font-size: .74rem !important; }
+        }
+
+        /* EXPANDER & TEK SATIR BASLIK (faturacikisekrani_web_5 ile birebir) */
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"],
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] details,
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] summary {
+            border: none !important; box-shadow: none !important; outline: none !important; background: transparent !important; border-radius: 0 !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] summary {
+            padding: 2px 0 !important; min-height: 22px !important; color: #087b74 !important; font-size: .72rem !important; font-weight: 700 !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] details > div { padding: 4px 0 0 !important; }
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] div[data-testid="stHorizontalBlock"] {
+            align-items: center !important; flex-wrap: nowrap !important; gap: 3px !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:first-child,
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:first-child {
+            flex: 1 1 auto !important; width: auto !important; min-width: 0 !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:nth-child(2),
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) {
+            flex: 0 0 130px !important; width: 130px !important; min-width: 0 !important;
+        }
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:last-child,
+        [class*="st-key-cari_liste_kart_"] [data-testid="stExpander"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:last-child {
+            flex: 0 0 28px !important; width: 28px !important; min-width: 28px !important; max-width: 28px !important; padding: 0 !important; margin-left: 0 !important;
+        }
+        .sg-detay-grup { font-size: 11px !important; font-weight: 800 !important; white-space: nowrap !important; line-height: 25px !important; color: #0f172a !important; }
+        [class*="st-key-cari_liste_kart_"] .sg-detay-tarih {
+            font-size: 11px !important; white-space: nowrap !important; text-align: right !important; font-weight: 700 !important; line-height: 25px !important; color: #0f172a !important;
+        }
+        [class*="st-key-cari_detay_buyut_"] { display: flex !important; justify-content: flex-end !important; }
+        [class*="st-key-cari_detay_buyut_"] button {
+            width: 26px !important; min-width: 26px !important; max-width: 26px !important; height: 25px !important; min-height: 25px !important;
+            padding: 0 !important; line-height: 1 !important; font-size: 17px !important; border: 1px solid #cbd5e1 !important;
+            border-radius: 7px !important; background: #fff !important; color: #164e63 !important;
+        }
+
+        /* DETAY PANELI (faturacikisekrani_web_5 ile birebir) */
+        .sg-detay-panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; color: #0f172a; font-size: .72rem; overflow-x: auto; }
+        .sg-detay-bilgi { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; }
+        .sg-detay-bilgi:first-child { margin-top: 0; }
+        .sg-detay-cizgi { border-top: 1px dashed #cbd5e1; margin: 11px 0; }
+        .sg-detay-tablo { width: 100%; border-collapse: collapse; font-size: .70rem; }
+        .sg-detay-tablo th { background: #164e63; color: #fff; padding: 9px 6px; text-align: left; }
+        .sg-detay-tablo th:first-child { border-radius: 6px 0 0 0; }
+        .sg-detay-tablo td { background: #fff; border: 1px solid #e2e8f0; padding: 9px 6px; }
+        .sg-detay-ozet { width: 75%; margin: 12px 0 0 auto; border-collapse: collapse; font-size: .7rem; }
+        .sg-detay-ozet td { border: 1px solid #e2e8f0; padding: 7px 6px; }
+        .sg-detay-ozet td:last-child { text-align: right; font-weight: 700; }
+        .sg-detay-ozet tr:last-child td { background: #e2e8f0; font-weight: 800; }
+        details summary { outline: none !important; }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-    if st.session_state.get("cari_tam_ekran_kayit") and not hasattr(st, "dialog"):
-        with st.container(border=True):
-            b_sol, b_sag = st.columns([5.2, 1.4], gap="small")
-            with b_sol:
-                st.markdown("### 🖥️ Cari Hesap Detayı")
-            with b_sag:
-                if st.button("✖ Kapat", key="cari_tam_ekran_kapat", use_container_width=True):
-                    st.session_state["cari_tam_ekran_kayit"] = None
-                    st.rerun()
-            _cari_detay_icerigi_ciz(st.session_state["cari_tam_ekran_kayit"])
 
-    df = get_all_cariler()
-    toplam_cari = len(df)
-    musteri_sayisi = int((df["grubu"].fillna("").str.upper() == "MÜŞTERİ").sum()) if not df.empty else 0
-    tedarikci_sayisi = int((df["grubu"].fillna("").str.upper() == "TEDARİKÇİ").sum()) if not df.empty else 0
+def musteri_carileri_bileseni():
+    init_db()
+    apply_styles()
+
+    st.session_state.setdefault("cari_form_rev", 0)
+    st.session_state.setdefault("cari_secili_id", None)
+    st.session_state.setdefault("cari_tam_ekran", None)
+
+    if st.session_state.get("cari_tam_ekran") and not hasattr(st, "dialog"):
+        with st.container(border=True):
+            c_sol, c_sag = st.columns([5.2, 1.4], gap="small")
+            with c_sol:
+                st.markdown("### 🖥️ Cari Kart Detayı")
+            with c_sag:
+                if st.button("✖ Kapat", key="cari_tam_ekran_kapat", use_container_width=True):
+                    st.session_state["cari_tam_ekran"] = None
+                    st.rerun()
+            _cari_detay_icerigi_ciz(st.session_state["cari_tam_ekran"])
+
+    def formu_temizle():
+        yeni_rev = st.session_state["cari_form_rev"] + 1
+        st.session_state["cari_form_rev"] = yeni_rev
+        st.session_state["cari_secili_id"] = None
+        st.session_state[f"cari_kod_{yeni_rev}"] = sonraki_cari_kodu()
+        st.session_state[f"cari_grup_{yeni_rev}"] = "GENEL"
+        for k in (
+            "cari_unvan_", "cari_yetkili_", "cari_tel_", "cari_eposta_",
+            "cari_vd_", "cari_vn_", "cari_mah_", "cari_cad_", "cari_sok_",
+            "cari_no_", "cari_ilce_",
+        ):
+            st.session_state[f"{k}{yeni_rev}"] = ""
+        st.session_state[f"cari_il_{yeni_rev}"] = "İl Seçiniz"
+
+    def cariyi_forma_aktar(cari: dict):
+        yeni_rev = st.session_state["cari_form_rev"] + 1
+        st.session_state["cari_form_rev"] = yeni_rev
+        st.session_state["cari_secili_id"] = int(cari["id"])
+        st.session_state[f"cari_kod_{yeni_rev}"] = _normalize_text(cari.get("cari_kodu")) or sonraki_cari_kodu()
+        grup = cari.get("grup_etkin") if cari.get("grup_etkin") in CARI_GRUPLARI else "GENEL"
+        st.session_state[f"cari_grup_{yeni_rev}"] = grup
+        st.session_state[f"cari_unvan_{yeni_rev}"] = _normalize_text(cari.get("unvan"))
+        st.session_state[f"cari_yetkili_{yeni_rev}"] = _normalize_text(cari.get("yetkili_kisi"))
+        st.session_state[f"cari_tel_{yeni_rev}"] = _format_telefon(cari.get("telefon"))
+        st.session_state[f"cari_eposta_{yeni_rev}"] = _normalize_text(cari.get("eposta"))
+        st.session_state[f"cari_vd_{yeni_rev}"] = _normalize_text(cari.get("vergi_dairesi"))
+        st.session_state[f"cari_vn_{yeni_rev}"] = _sanitize_vergi_no(cari.get("vergi_no"))
+        st.session_state[f"cari_mah_{yeni_rev}"] = _normalize_text(cari.get("mahalle"))
+        st.session_state[f"cari_cad_{yeni_rev}"] = _normalize_text(cari.get("cadde"))
+        st.session_state[f"cari_sok_{yeni_rev}"] = _normalize_text(cari.get("sokak"))
+        st.session_state[f"cari_no_{yeni_rev}"] = _normalize_text(cari.get("kapi_no"))
+        st.session_state[f"cari_ilce_{yeni_rev}"] = _normalize_text(cari.get("ilce"))
+        il_val = baslik_harfleri_buyut(_normalize_text(cari.get("il")))
+        st.session_state[f"cari_il_{yeni_rev}"] = il_val if il_val in ILLER else "İl Seçiniz"
+
+    rev = st.session_state["cari_form_rev"]
+    st.session_state.setdefault(f"cari_kod_{rev}", sonraki_cari_kodu())
+    st.session_state.setdefault(f"cari_grup_{rev}", "GENEL")
+    st.session_state.setdefault(f"cari_il_{rev}", "İl Seçiniz")
+    for k in (
+        "cari_unvan_", "cari_yetkili_", "cari_tel_", "cari_eposta_",
+        "cari_vd_", "cari_vn_", "cari_mah_", "cari_cad_", "cari_sok_",
+        "cari_no_", "cari_ilce_",
+    ):
+        st.session_state.setdefault(f"{k}{rev}", "")
+
+    if st.session_state.get("cari_bildirim"):
+        tur, mesaj = st.session_state.pop("cari_bildirim")
+        (st.success if tur == "ok" else (st.warning if tur == "warn" else st.error))(mesaj)
+
+    cari_adedi, alacak_toplam, borc_toplam, net_bakiye, tum_cariler = get_cari_ozet_ve_liste()
+    secili_id = st.session_state.get("cari_secili_id")
+    duzenleme_aktif = bool(secili_id)
 
     st.markdown(
-        f"""
-        <div class="cari-hero-box">
-            <div class="cari-hero-top">
-                <div>
-                    <div style="font-size:16px; font-weight:800;">🏢 Cari Hesap Yönetimi</div>
-                    <div style="font-size:11.5px; color:#ccfbf1; margin-top:2px;">Müşteri, tedarikçi ve bakiye takibi</div>
-                </div>
-                <div style="background:rgba(255,255,255,0.15); padding:6px 10px; border-radius:10px; text-align:center; font-size:12px; font-weight:700;">
-                    {toplam_cari}<br><span style="font-size:10px; font-weight:400;">Cari</span>
-                </div>
-            </div>
-            <div class="cari-hero-grid">
-                <div class="cari-hero-item"><div class="cari-hero-label">Toplam Cari</div><div class="cari-hero-val">{toplam_cari}</div></div>
-                <div class="cari-hero-item"><div class="cari-hero-label">Müşteri</div><div class="cari-hero-val">{musteri_sayisi}</div></div>
-                <div class="cari-hero-item"><div class="cari-hero-label">Tedarikçi</div><div class="cari-hero-val">{tedarikci_sayisi}</div></div>
-            </div>
-        </div>
-        """,
+        f"""<div class="sg-hero-box">
+<div style="display:flex; justify-content:space-between; align-items:center;">
+<div>
+<div style="font-size:16px; font-weight:700;">👥 Müşteri & Cari Kartları</div>
+<div style="font-size:12px; color:#ccfbf1; margin-top:2px;">Cari hesap açılışı, bakiye takibi ve iletişim bilgileri</div>
+</div>
+<div style="background:rgba(255,255,255,0.15); padding:6px 10px; border-radius:10px; text-align:center; font-size:12px; font-weight:700;">
+{cari_adedi}<br><span style="font-size:10px; font-weight:400;">Cari</span>
+</div>
+</div>
+<div class="sg-hero-grid">
+<div class="sg-hero-col"><div class="sg-hero-lbl">Toplam Alacak</div><div class="sg-hero-val">₺ {format_tr(alacak_toplam)}</div></div>
+<div class="sg-hero-col"><div class="sg-hero-lbl">Toplam Borç</div><div class="sg-hero-val">₺ {format_tr(borc_toplam)}</div></div>
+<div class="sg-hero-col"><div class="sg-hero-lbl">Net Bakiye</div><div class="sg-hero-val">₺ {format_tr(net_bakiye)}</div></div>
+</div>
+</div>""",
         unsafe_allow_html=True,
     )
 
-    if "edit_cari_id" not in st.session_state:
-        st.session_state.edit_cari_id = None
-    if "cari_form_rev" not in st.session_state:
-        st.session_state.cari_form_rev = 0
-    if "cari_liste_filtre" not in st.session_state:
-        st.session_state.cari_liste_filtre = ""
-    if "cari_arama_temizle_bekliyor" not in st.session_state:
-        st.session_state.cari_arama_temizle_bekliyor = False
-    if "cari_grup_filtre_kalici" not in st.session_state:
-        st.session_state.cari_grup_filtre_kalici = "Tümü"
-    if "cari_gorunum_kalici" not in st.session_state:
-        st.session_state.cari_gorunum_kalici = "Mobil Kartlar"
+    st.markdown(
+        """<div class="sg-header-bar">
+<span style="font-weight:700; color:#0f172a;">📇 Cari Bilgileri</span>
+<span style="font-size:12px; font-weight:700; color:#0284c7;">✨ Otomatik Cari Kodu</span>
+</div>""",
+        unsafe_allow_html=True,
+    )
 
-    rev = st.session_state.cari_form_rev
-    edit_row = None
-    if st.session_state.edit_cari_id is not None and not df.empty:
-        matched = df[df["id"] == st.session_state.edit_cari_id]
-        if not matched.empty:
-            edit_row = matched.iloc[0]
+    with st.container(border=True):
+        st.markdown(f"#### {'✏️ Cari Düzenle' if duzenleme_aktif else 'Yeni Cari Kartı'}")
+        c1, c2 = st.columns([1.0, 1.2], gap="small")
+        with c1:
+            cari_kodu = st.text_input("Cari Kodu", key=f"cari_kod_{rev}")
+        with c2:
+            grup = st.selectbox("Grubu", CARI_GRUPLARI, key=f"cari_grup_{rev}")
 
-    otomatik_kod = get_next_cari_kodu()
+        u1, u2 = st.columns([1.2, 1.0], gap="small")
+        with u1:
+            unvan = st.text_input("Ticari Ünvan *", key=f"cari_unvan_{rev}")
+        with u2:
+            yetkili_kisi = st.text_input("Yetkili Kişi", key=f"cari_yetkili_{rev}")
 
-    expander_label = "✏️ Cari Hesabı Düzenle" if edit_row is not None else "➕ Yeni Cari Hesap Ekle"
-    with st.expander(expander_label, expanded=True):
-        with st.form(f"cari_kayit_formu_{rev}", clear_on_submit=(edit_row is None)):
-            st.markdown('<div class="form-sec-title">1. Temel Bilgiler</div>', unsafe_allow_html=True)
-            t1_a, t1_b = st.columns([1, 1], gap="small")
-            with t1_a:
-                default_kod = _normalize_text(edit_row["cari_kodu"]) if edit_row is not None else otomatik_kod
-                st.text_input("Cari Kodu", value=default_kod or otomatik_kod, disabled=True)
-            with t1_b:
-                gruplar = ["GENEL", "MÜŞTERİ", "TEDARİKÇİ"]
-                edit_grp = _normalize_text(edit_row["grubu"]).upper() if edit_row is not None else ""
-                def_grp_idx = gruplar.index(edit_grp) if edit_grp in gruplar else 0
-                grubu = st.selectbox("Grubu", gruplar, index=def_grp_idx)
+        t1, t2 = st.columns(2, gap="small")
+        with t1:
+            telefon = st.text_input("Telefon", max_chars=17, key=f"cari_tel_{rev}")
+        with t2:
+            eposta = st.text_input("E-Posta", key=f"cari_eposta_{rev}")
 
-            u1_a, u1_b = st.columns([1.2, 1], gap="small")
-            with u1_a:
-                edit_unvan_val = (
-                    baslik_harfleri_buyut(
-                        _normalize_text(edit_row.get("ticari_unvan"))
-                        or _normalize_text(edit_row.get("cari_adi"))
-                        or _normalize_text(edit_row.get("unvan"))
-                    )
-                    if edit_row is not None
-                    else ""
-                )
-                ticari_unvan = st.text_input("Ticari Ünvan *", value=edit_unvan_val, placeholder="")
-            with u1_b:
-                yetkili_kisi = st.text_input(
-                    "Yetkili Kişi",
-                    value=baslik_harfleri_buyut(_normalize_text(edit_row["yetkili_kisi"])) if edit_row is not None else "",
-                )
+        with st.expander("⚙️ Adres & Vergi Bilgileri (Opsiyonel)", expanded=duzenleme_aktif):
+            s1, s2 = st.columns(2, gap="small")
+            with s1:
+                mahalle = st.text_input("Mahalle", key=f"cari_mah_{rev}")
+            with s2:
+                cadde = st.text_input("Cadde", key=f"cari_cad_{rev}")
+            s3, s4 = st.columns([1.3, 0.7], gap="small")
+            with s3:
+                sokak = st.text_input("Sokak", key=f"cari_sok_{rev}")
+            with s4:
+                kapi_no = st.text_input("No", key=f"cari_no_{rev}")
+            s5, s6 = st.columns(2, gap="small")
+            with s5:
+                ilce = st.text_input("İlçe", key=f"cari_ilce_{rev}")
+            with s6:
+                il_secim = st.selectbox("İl", ILLER, key=f"cari_il_{rev}")
+                il = "" if il_secim == "İl Seçiniz" else il_secim
+            s7, s8 = st.columns(2, gap="small")
+            with s7:
+                vergi_dairesi = st.text_input("Vergi Dairesi", key=f"cari_vd_{rev}")
+            with s8:
+                vergi_no = st.text_input("Vergi No", max_chars=11, key=f"cari_vn_{rev}")
 
-            i1_a, i1_b = st.columns([1, 1], gap="small")
-            with i1_a:
-                telefon = st.text_input(
-                    "Telefon",
-                    value=_format_telefon(edit_row["telefon"]) if edit_row is not None else "",
-                    max_chars=17,
-                    placeholder="",
-                )
-            with i1_b:
-                eposta = st.text_input(
-                    "E-Posta",
-                    value=_normalize_text(edit_row["eposta"]) if edit_row is not None else "",
-                )
+        paket = {
+            "cari_kodu": cari_kodu,
+            "unvan": unvan,
+            "grup": grup,
+            "yetkili_kisi": yetkili_kisi,
+            "telefon": _format_telefon(telefon),
+            "eposta": eposta,
+            "mahalle": mahalle,
+            "cadde": cadde,
+            "sokak": sokak,
+            "kapi_no": kapi_no,
+            "ilce": ilce,
+            "il": il,
+            "vergi_dairesi": vergi_dairesi,
+            "vergi_no": vergi_no,
+        }
 
-            with st.expander("⚙️ Adres & Vergi Bilgileri (Opsiyonel)", expanded=(edit_row is not None)):
-                s1_a, s1_b = st.columns([1, 1], gap="small")
-                with s1_a:
-                    mahalle = st.text_input("Mahalle", value=baslik_harfleri_buyut(_normalize_text(edit_row["mahalle"])) if edit_row is not None else "")
-                with s1_b:
-                    cadde = st.text_input("Cadde", value=baslik_harfleri_buyut(_normalize_text(edit_row["cadde"])) if edit_row is not None else "")
-
-                s2_a, s2_b = st.columns([1.3, 0.7], gap="small")
-                with s2_a:
-                    sokak = st.text_input("Sokak", value=baslik_harfleri_buyut(_normalize_text(edit_row["sokak"])) if edit_row is not None else "")
-                with s2_b:
-                    kapi_no = st.text_input("No", value=_normalize_text(edit_row["kapi_no"]) if edit_row is not None else "")
-
-                s3_a, s3_b = st.columns([1, 1], gap="small")
-                with s3_a:
-                    ilce = st.text_input("İlçe", value=baslik_harfleri_buyut(_normalize_text(edit_row["ilce"])) if edit_row is not None else "")
-                with s3_b:
-                    iller = ["İl Seçiniz", "İstanbul", "Ankara", "İzmir", "Bursa", "Antalya", "Adana", "Konya", "Gaziantep", "Kocaeli", "Mersin", "Diğer"]
-                    def_il = baslik_harfleri_buyut(_normalize_text(edit_row["il"])) if edit_row is not None else ""
-                    il_idx = iller.index(def_il) if def_il in iller else 0
-                    il_secim = st.selectbox("İl", iller, index=il_idx)
-                    il = "" if il_secim == "İl Seçiniz" else il_secim
-
-                s4_a, s4_b = st.columns([1, 1], gap="small")
-                with s4_a:
-                    vergi_dairesi = st.text_input("Vergi Dairesi", value=baslik_harfleri_buyut(_normalize_text(edit_row["vergi_dairesi"])) if edit_row is not None else "")
-                with s4_b:
-                    vergi_no = st.text_input("Vergi No", value=_sanitize_vergi_no(edit_row["vergi_no"]) if edit_row is not None else "", max_chars=11, placeholder="")
-
-            btn_label = "Değişiklikleri Güncelle" if edit_row is not None else "Cari Hesabı Kaydet"
-            submitted = st.form_submit_button(btn_label, use_container_width=True)
-
-            if submitted:
-                valid, err = _validate_cari_fields(ticari_unvan, eposta, ilce, vergi_dairesi)
-                if not valid:
-                    st.error(err)
-                elif edit_row is not None:
-                    ok, msg = update_cari(
-                        int(edit_row["id"]),
-                        _normalize_text(edit_row["cari_kodu"]) or get_next_cari_kodu(),
-                        grubu, ticari_unvan, yetkili_kisi, vergi_dairesi, vergi_no, telefon, eposta, il, ilce, mahalle, cadde, sokak, kapi_no,
-                    )
-                    if ok:
-                        st.session_state.edit_cari_id = None
-                        st.session_state.cari_form_rev += 1
-                        st.success(msg)
-                        st.rerun()
-                    else:
-                        st.error(msg)
+        b1, b2 = st.columns(2, gap="small")
+        b3, b4 = st.columns(2, gap="small")
+        with b1:
+            if st.button("💾 Kaydet", type="primary" if not duzenleme_aktif else "secondary", disabled=duzenleme_aktif, use_container_width=True, key=f"cari_kaydet_{rev}"):
+                ok, msg = cari_kaydet_veya_guncelle(paket)
+                if ok:
+                    formu_temizle()
+                    st.session_state["cari_bildirim"] = ("ok", msg)
+                    st.rerun()
                 else:
-                    ok, msg = add_cari(
-                        "", grubu, ticari_unvan, yetkili_kisi, vergi_dairesi, vergi_no, telefon, eposta, il, ilce, mahalle, cadde, sokak, kapi_no,
-                    )
-                    if ok:
-                        st.session_state.cari_form_rev += 1
-                        st.success(msg)
-                        st.rerun()
-                    else:
-                        st.error(msg)
-
-        if edit_row is not None:
-            if st.button("Düzenlemeyi İptal Et", use_container_width=True):
-                st.session_state.edit_cari_id = None
-                st.session_state.cari_form_rev += 1
+                    st.error(msg)
+        with b2:
+            if st.button("✏️ Düzenle", type="primary" if duzenleme_aktif else "secondary", disabled=not duzenleme_aktif, use_container_width=True, key=f"cari_duzenle_{rev}"):
+                ok, msg = cari_kaydet_veya_guncelle(paket, duzenlenen_id=secili_id)
+                if ok:
+                    formu_temizle()
+                    st.session_state["cari_bildirim"] = ("ok", msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
+        with b3:
+            if st.button("🗑️ Sil", type="primary" if duzenleme_aktif else "secondary", disabled=not duzenleme_aktif, use_container_width=True, key=f"cari_sil_{rev}"):
+                ok, msg = cari_sil(secili_id)
+                if ok:
+                    formu_temizle()
+                    st.session_state["cari_bildirim"] = ("warn", msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
+        with b4:
+            if st.button("🧹 Temizle", type="secondary", use_container_width=True, key=f"cari_temizle_{rev}"):
+                formu_temizle()
                 st.rerun()
 
-    with st.expander(f"📋 Kayıtlı Cariler ({toplam_cari} Kayıt)", expanded=True):
-        if df.empty:
-            st.info("Kayıtlı cari hesap bulunamadı. Yukarıdaki formdan yeni cari ekleyebilirsiniz.")
-        else:
-            arama_key = f"cari_arama_{rev}"
-            if st.session_state.get("cari_arama_temizle_bekliyor"):
-                st.session_state[arama_key] = ""
-                st.session_state.cari_arama_temizle_bekliyor = False
+    if tum_cariler:
+        with st.expander(f"📋 Müşteri / Cari Listesi ({cari_adedi} Kayıt)", expanded=False):
+            col_ara, col_menu = st.columns([1.95, 0.72], gap="small")
+            with col_ara:
+                arama = st.text_input("Arama", placeholder="🔍 Ara...", label_visibility="collapsed", key="cari_liste_arama")
+            with col_menu:
+                gorunum = st.selectbox("Görünüm", options=["MobilKart", "ÖzelTablo"], label_visibility="collapsed", key="cari_liste_gorunum")
 
-            def _arama_bitti_uygula():
-                st.session_state.cari_liste_filtre = str(st.session_state.get(arama_key) or "").strip()
-                st.session_state.cari_arama_temizle_bekliyor = True
+            q = tr_lower(arama.strip())
+            gosterilen = [
+                c for c in tum_cariler
+                if not q
+                or q in tr_lower(c.get("unvan", ""))
+                or q in tr_lower(c.get("cari_kodu", ""))
+                or q in tr_lower(c.get("grup_etkin", ""))
+                or q in tr_lower(c.get("telefon", ""))
+            ]
 
-            st.text_input("Cari Ara", placeholder="🔍 Ara...", label_visibility="collapsed", key=arama_key, on_change=_arama_bitti_uygula)
-
-            aktif_filtre = str(st.session_state.get("cari_liste_filtre") or "").strip()
-            if aktif_filtre:
-                f_col1, f_col2 = st.columns([4.2, 1.3], gap="small")
-                with f_col1:
-                    st.caption(f"Filtre: **{aktif_filtre}**")
-                with f_col2:
-                    if st.button("Temizle", key=f"cari_filtre_temizle_{rev}", use_container_width=True):
-                        st.session_state.cari_liste_filtre = ""
-                        st.session_state.cari_arama_temizle_bekliyor = True
-                        st.rerun()
-
-            f_col1, f_col2 = st.columns(2, gap="small")
-            grup_secenekleri = ["Tümü", "MÜŞTERİ", "TEDARİKÇİ", "GENEL"]
-            gorunum_secenekleri = ["Mobil Kartlar", "Özet Tablo"]
-            with f_col1:
-                grup_filtre = st.selectbox(
-                    "Grup Filtresi",
-                    grup_secenekleri,
-                    index=grup_secenekleri.index(st.session_state.cari_grup_filtre_kalici)
-                    if st.session_state.cari_grup_filtre_kalici in grup_secenekleri else 0,
-                    label_visibility="collapsed",
-                    key=f"cari_grup_filtre_{rev}",
+            if not gosterilen:
+                st.info("Arama kriterine uygun cari bulunamadı.")
+            elif gorunum == "ÖzelTablo":
+                satirlar = "".join(
+                    f"<tr><td><b>{_sg_escape(c.get('unvan') or '-')}</b></td>"
+                    f"<td>{_sg_escape(c.get('cari_kodu') or '-')}</td>"
+                    f"<td>{_sg_escape(_tarih_tr(c.get('guncelleme_tarihi')))}</td>"
+                    f"<td style='text-align:right;font-weight:700;'>{format_tr(c.get('bakiye', 0))} ₺</td></tr>"
+                    for c in gosterilen
                 )
-                st.session_state.cari_grup_filtre_kalici = grup_filtre
-            with f_col2:
-                gorunum_turu = st.selectbox(
-                    "Görünüm Türü",
-                    gorunum_secenekleri,
-                    index=gorunum_secenekleri.index(st.session_state.cari_gorunum_kalici)
-                    if st.session_state.cari_gorunum_kalici in gorunum_secenekleri else 0,
-                    label_visibility="collapsed",
-                    key=f"cari_gorunum_{rev}",
-                )
-                st.session_state.cari_gorunum_kalici = gorunum_turu
-
-            filtered_df = df.copy()
-            if grup_filtre != "Tümü":
-                filtered_df = filtered_df[filtered_df["grubu"].fillna("").str.upper() == grup_filtre]
-            if aktif_filtre:
-                q = tr_lower(aktif_filtre)
-                mask = (
-                    filtered_df["ticari_unvan"].apply(lambda x: q in tr_lower(x))
-                    | filtered_df["cari_kodu"].apply(lambda x: q in tr_lower(x))
-                    | filtered_df["telefon"].apply(lambda x: q in tr_lower(x))
-                    | filtered_df["yetkili_kisi"].apply(lambda x: q in tr_lower(x))
-                    | filtered_df["eposta"].apply(lambda x: q in tr_lower(x))
-                    | filtered_df["il"].apply(lambda x: q in tr_lower(x))
-                    | filtered_df["ilce"].apply(lambda x: q in tr_lower(x))
-                )
-                filtered_df = filtered_df[mask]
-
-            st.caption(f"Gösterilen kayıt: {len(filtered_df)} / {len(df)}")
-
-            if filtered_df.empty:
-                st.info("Gösterilecek cari hesap bulunamadı.")
-            elif gorunum_turu == "Mobil Kartlar":
-                with st.container(height=620, border=False):
-                    for _, r in filtered_df.iterrows():
-                        r_dict = r.to_dict()
-                        r_id = int(r["id"])
-                        grp = _normalize_text(r["grubu"]).upper() or "GENEL"
-                        badge_cls = "badge-musteri" if grp == "MÜŞTERİ" else ("badge-tedarikci" if grp == "TEDARİKÇİ" else "badge-genel")
-                        unvan_goster = baslik_harfleri_buyut(
-                            _normalize_text(r.get("ticari_unvan"))
-                            or _normalize_text(r.get("cari_adi"))
-                            or _normalize_text(r.get("unvan"))
-                            or "İsimsiz Cari"
-                        )
-                        konum = baslik_harfleri_buyut(_normalize_text(r["il"]) or _normalize_text(r["ilce"])) or "Belirtilmedi"
-                        bakiye = float(r["bakiye"] or 0.0)
-                        bal_html = (
-                            f'<span class="bal-alacak">{format_tl(bakiye)} Alacak</span>' if bakiye > 0
-                            else (f'<span class="bal-borc">{format_tl(bakiye)} Borç</span>' if bakiye < 0 else '<span class="bal-notr">₺ 0,00 Bakiye</span>')
-                        )
-
-                        with st.container(border=True):
-                            kart_ust_sol, kart_ust_sag = st.columns([4.2, 2.4], gap="small")
-                            with kart_ust_sol:
-                                st.markdown(
-                                    f"""<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-<span class="cari-title" title="{html.escape(unvan_goster)}">{html.escape(unvan_goster)}</span>
-<span class="{badge_cls}">{html.escape(grp)}</span>
-</div>
-<div class="cari-loc">{html.escape(_normalize_text(r.get('cari_kodu')) or '-')} • 📍 {html.escape(konum)}</div>""",
-                                    unsafe_allow_html=True,
-                                )
-                            with kart_ust_sag:
-                                b_duz, b_tam = st.columns(2, gap="small")
-                                with b_duz:
-                                    if st.button("✏️", key=f"kart_duzenle_{r_id}_{rev}", help="Düzenle"):
-                                        st.session_state.edit_cari_id = r_id
-                                        st.session_state.cari_form_rev += 1
-                                        st.rerun()
-                                with b_tam:
-                                    if st.button("⛶", key=f"kart_tam_ekran_{r_id}_{rev}", help="Detayı tam ekran aç"):
-                                        cari_tam_ekran_ac(r_dict)
-
-                            st.markdown(
-                                f"""<div style="font-size:12px; color:#334155; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:6px 0 4px 0;">
-<span>{bal_html}</span>
-<span>📞 {html.escape(_normalize_text(r.get('telefon')) or '-')}</span>
-</div>
-<details style="border-top:1px solid #e2e8f0; padding-top:6px; margin-top:4px;">
-<summary style="list-style:none; cursor:pointer; font-size:12px; font-weight:700; color:#0f766e;">&gt; Detay &amp; İşlem</summary>
-<div style="margin-top:6px; font-size:12px; color:#0f172a;">
-Yetkili: <strong>{html.escape(baslik_harfleri_buyut(_normalize_text(r.get('yetkili_kisi'))) or '-')}</strong> • Adres: <strong>{html.escape(_format_acik_adres(r_dict))}</strong>
-</div>
-</details>""",
-                                unsafe_allow_html=True,
-                            )
-            else:
-                satirlar_html = []
-                secenekler = {}
-                for _, r in filtered_df.iterrows():
-                    grp = _normalize_text(r["grubu"]).upper() or "GENEL"
-                    kod_goster = _normalize_text(r.get("cari_kodu")) or "-"
-                    unvan_goster = baslik_harfleri_buyut(
-                        _normalize_text(r.get("ticari_unvan"))
-                        or _normalize_text(r.get("cari_adi"))
-                        or _normalize_text(r.get("unvan"))
-                        or "İsimsiz Cari"
-                    )
-                    yetkili_goster = baslik_harfleri_buyut(_normalize_text(r.get("yetkili_kisi"))) or "-"
-                    tel_goster = _normalize_text(r.get("telefon")) or "-"
-                    eposta_goster = _normalize_text(r.get("eposta")) or "-"
-                    vd_goster = baslik_harfleri_buyut(_normalize_text(r.get("vergi_dairesi"))) or "-"
-                    vno_goster = _normalize_text(r.get("vergi_no")) or "-"
-                    adres_goster = _format_acik_adres(r)
-                    bakiye = float(r["bakiye"] or 0.0)
-                    bakiye_metin = f"{format_tl(bakiye)} A" if bakiye > 0 else (f"{format_tl(bakiye)} B" if bakiye < 0 else "₺ 0,00")
-
-                    iletisim_satirlari = [html.escape(yetkili_goster)]
-                    if tel_goster != "-":
-                        iletisim_satirlari.append(f"📞 {html.escape(tel_goster)}")
-                    if eposta_goster != "-":
-                        iletisim_satirlari.append(f"✉️ {html.escape(eposta_goster)}")
-                    vergi_satiri = f"{html.escape(vd_goster)} / {html.escape(vno_goster)}" if (vd_goster != "-" or vno_goster != "-") else "-"
-
-                    satirlar_html.append(
-                        f"<tr>"
-                        f"<td><strong>{html.escape(unvan_goster)}</strong><span class=\"sub-meta\">{html.escape(kod_goster)} • {html.escape(grp)}</span></td>"
-                        f"<td>{'<span class=\"sub-meta\">'.join(iletisim_satirlari)}</td>"
-                        f"<td>{vergi_satiri}</td>"
-                        f"<td class=\"num-col\"><strong>{html.escape(bakiye_metin)}</strong></td>"
-                        f"<td>{html.escape(adres_goster)}</td>"
-                        f"</tr>"
-                    )
-                    secenekler[f"{kod_goster} - {unvan_goster}"] = int(r["id"])
-
-                alacak_top = float(filtered_df.loc[filtered_df["bakiye"] > 0, "bakiye"].sum()) if not filtered_df.empty else 0.0
-                borc_top = float(filtered_df.loc[filtered_df["bakiye"] < 0, "bakiye"].abs().sum()) if not filtered_df.empty else 0.0
-                net_top = float(filtered_df["bakiye"].sum()) if not filtered_df.empty else 0.0
-
                 st.markdown(
-                    f"""<div class="ozet-tablo-wrap">
-<table class="ozet-tablo"><thead><tr><th>Cari / Kod</th><th>Yetkili &amp; İletişim</th><th>Vergi Dairesi / No</th><th class="num-col">Bakiye</th><th>Adres</th></tr></thead><tbody>{''.join(satirlar_html)}</tbody></table>
-</div>
-<div class="ozet-liste-ozet-kutu">
-<table style="width:280px; max-width:100%; border-collapse:collapse; font-size:13px;">
-<tr><td style="padding:4px 6px; color:#334155;">Toplam Alacak</td><td style="padding:4px 6px; text-align:right; font-weight:600; color:#1e6e3a;">{format_tl(alacak_top)}</td></tr>
-<tr><td style="padding:4px 6px; color:#334155;">Toplam Borç</td><td style="padding:4px 6px; text-align:right; font-weight:600; color:#b3261e;">{format_tl(borc_top)}</td></tr>
-<tr style="background:#e2e8f0;"><td style="padding:6px 6px; font-weight:700;">Net Bakiye</td><td style="padding:6px 6px; text-align:right; font-weight:700;">{format_tl(net_top)}</td></tr>
-</table>
-</div>""",
+                    f'<div class="sg-detay-panel"><table class="sg-detay-tablo"><thead><tr><th>Ünvan</th><th>Kod</th><th>Tarih</th><th style="text-align:right;">Bakiye</th></tr></thead><tbody>{satirlar}</tbody></table></div>',
                     unsafe_allow_html=True,
                 )
+            else:
+                yukseklik = 420 if len(gosterilen) > 4 else "content"
+                with st.container(height=yukseklik, border=False):
+                    for c in gosterilen:
+                        c_id = int(c["id"])
+                        aktif = secili_id is not None and int(secili_id) == c_id
+                        unvan_b = c.get("unvan") or "-"
+                        kod_b = c.get("cari_kodu") or "-"
+                        grup_b = c.get("grup_etkin") or "GENEL"
+                        tarih_b = _tarih_tr(c.get("guncelleme_tarihi"))
+                        bakiye_b = float(c.get("bakiye") or 0.0)
+                        bakiye_etiket = f"{format_tr(abs(bakiye_b))} ₺ {'A' if bakiye_b > 0 else ('B' if bakiye_b < 0 else '')}".strip() + " ›"
 
-                secilen_etiket = st.selectbox("Düzenlemek için cari seçin", ["— Cari Hesap Seçin —"] + list(secenekler.keys()), key=f"cari_tablo_sec_{rev}")
-                if secilen_etiket != "— Cari Hesap Seçin —":
-                    if st.button("📌 Seçili Cariyi Forma Aktar", use_container_width=True, key=f"cari_tablo_aktar_{rev}"):
-                        st.session_state.edit_cari_id = secenekler[secilen_etiket]
-                        st.session_state.cari_form_rev += 1
-                        st.rerun()
+                        with st.container(border=True, key=f"cari_liste_kart_{c_id}"):
+                            col_k, col_s = st.columns([4.8, 1.7], gap="small")
+                            with col_k:
+                                st.markdown(
+                                    f"""<div class="gecmis-kart" style="{'background:#f0fdfa; border-radius:8px;' if aktif else ''}">
+                                        <div style="font-size:0.78rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#0f172a;"><b>{_sg_escape(unvan_b)}</b></div>
+                                        <div style="font-size:0.69rem; color:#64748b; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{_sg_escape(kod_b)} • {_sg_escape(grup_b)}</div>
+                                    </div>""",
+                                    unsafe_allow_html=True,
+                                )
+                            with col_s:
+                                st.button(
+                                    bakiye_etiket,
+                                    key=f"cari_kart_sec_{c_id}",
+                                    on_click=cariyi_forma_aktar,
+                                    args=(c,),
+                                    use_container_width=False,
+                                )
+                                st.markdown(f'<div class="gecmis-tarih">{tarih_b}</div>', unsafe_allow_html=True)
 
-    cari_onerileri = [
-        {
-            "unvan": baslik_harfleri_buyut(
-                _normalize_text(r.get("ticari_unvan"))
-                or _normalize_text(r.get("cari_adi"))
-                or _normalize_text(r.get("unvan"))
-            ),
-            "kod": _normalize_text(r.get("cari_kodu")),
-            "grup": _normalize_text(r.get("grubu")) or "GENEL",
-            "yetkili": baslik_harfleri_buyut(_normalize_text(r.get("yetkili_kisi"))),
-            "konum": baslik_harfleri_buyut(_normalize_text(r.get("il")) or _normalize_text(r.get("ilce"))),
-        }
-        for _, r in df.iterrows()
-    ]
+                            with st.expander("Detay & İşlem", expanded=False):
+                                b_col, t_col, buyut_col = st.columns([1.0, 1.25, 0.24], gap="small")
+                                with b_col:
+                                    st.markdown(f'<div class="sg-detay-grup">{_sg_escape(grup_b)}</div>', unsafe_allow_html=True)
+                                with t_col:
+                                    st.markdown(f'<div class="sg-detay-tarih">Güncel: {_sg_escape(tarih_b)}</div>', unsafe_allow_html=True)
+                                with buyut_col:
+                                    if st.button("⛶", key=f"cari_detay_buyut_{c_id}", help="Cari detayını büyüt"):
+                                        cari_tam_ekran_ac(c)
+                                _cari_detay_icerigi_ciz(c)
 
-    _canli_tel_ve_vno_aktif_et()
-    _cari_oneri_ve_buyuk_harf_aktif_et(cari_onerileri)
+    cari_oneri_listesini_aktif_et(tum_cariler)
+    cari_canli_bicim_aktif_et()
 
 
-musteri_carileri_bileseni = cari_hesaplar_bileseni
+musteri_cari_ekrani_bileseni = musteri_carileri_bileseni
 
 
 if __name__ == "__main__":
-    st.set_page_config(page_title="Cari Hesaplar", layout="wide", initial_sidebar_state="collapsed")
+    st.set_page_config(page_title="Müşteri & Cari", layout="wide", initial_sidebar_state="collapsed")
     musteri_carileri_bileseni()

@@ -1753,7 +1753,7 @@ def giris_canli_para_formati_aktif_et():
                         const kurusNet = kurusRakam.padEnd(2, "0");
                         return tamNet + "," + kurusNet;
                     }
-                    return (safRakam || kurusRakam) ? (formatliTam + "," + kurusRakam) : "";
+                    return (safRakam || kurusRakam) ? ((formatliTam || "0") + "," + kurusRakam) : "0,";
                 }
 
                 const noktaParcalar = val.split(".");
@@ -2028,7 +2028,7 @@ def stok_giris_sayfasi():
         with u3:
             fiyat_str = st.text_input("Alış Fiyat(₺)", placeholder="0,00", key="sg_fiyat")
         with u4:
-            kdv_str = st.text_input("KDV (%)", placeholder="0,00", key="sg_kdv")
+            kdv_str = st.text_input("KDV (%)", placeholder="00", key="sg_kdv")
 
         if st.button("Kalem Ekle", type="primary", use_container_width=True, key="sg_kalem_ekle"):
             m_val = metni_sayiya_cevir(miktar_str)
