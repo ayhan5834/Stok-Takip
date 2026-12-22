@@ -1389,9 +1389,13 @@ def ai_belge_analiz_et(img: Image.Image, cariler: list, stoklar: list):
                 ]
             }}
             Önemli Kurallar:
-            1. 'fiyat' alanı, varsa faturadaki tüm iskontolar (ürün iskontosu, peşin iskontosu vb.) düşüldükten sonraki NET KDV HARİÇ birim alış fiyatı olmalıdır (Formül: İskonto Sonrası KDV Hariç Net Satır Tutarı / Miktar).
+            1. Kesinlikle tahmini hesap yapma. Faturanın sağ alt özet tablosundaki değerleri kullan:
+               Net KDV Hariç Tutar = (Mal Hizmet Toplam Tutarı) - (Toplam İskonto)
+               'fiyat' = Net KDV Hariç Tutar / Miktar (veya KDV Hariç Toplam Tutar / Miktar).
+               Örneğin: Mal Hizmet Toplam 13.882,05 ve Toplam İskonto 5.761,05 ise Net Tutar 8.121,00 olur; miktar 2,73 ise fiyat 8121.00 / 2.73 = 2974.73 olmalıdır.
             2. Ondalık sayılarda nokta (.) kullan.
             """
+
 
 
             response = client.models.generate_content(
