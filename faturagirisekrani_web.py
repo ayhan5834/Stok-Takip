@@ -705,10 +705,10 @@ def mobil_css_yukle():
         }
         div[data-testid="stHorizontalBlock"]:has([class*="st-key-sg_liste_gorunum"]) > div[data-testid="column"]:last-child,
         div[data-testid="stHorizontalBlock"]:has([class*="st-key-sg_liste_gorunum"]) > div[data-testid="stColumn"]:last-child {
-            flex: 0 0 132px !important;
-            width: 132px !important;
-            min-width: 132px !important;
-            max-width: 132px !important;
+            flex: 0 0 125px !important;
+            width: 125px !important;
+            min-width: 125px !important;
+            max-width: 125px !important;
         }
 
         /* BUTONLAR */
