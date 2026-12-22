@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image
 
 try:
@@ -1693,6 +1694,135 @@ if hasattr(st, "dialog"):
         st.markdown(_sg_belge_detay_html(belge), unsafe_allow_html=True)
 
 
+def giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar):
+    # Yalnizca giris formundaki cari/urun onerileri ve sayisal bicimlendirme.
+    cari_veri = [
+        {"ad": str(c.get("unvan") or ""), "kod": str(c.get("cari_kodu") or "")}
+        for c in cariler if c.get("unvan")
+    ]
+    stok_veri = [
+        {"ad": str(s.get("stok_adi") or ""), "kod": str(s.get("stok_kodu") or ""),
+         "birim": normalize_birim(s.get("birim"))}
+        for s in stoklar if s.get("stok_adi")
+    ]
+    veri = json.dumps({"cari": cari_veri, "stok": stok_veri}, ensure_ascii=False).replace("<", "\\u003c")
+    html = r"""
+<script>
+(function () {
+  const doc = window.parent.document;
+  const veri = __VERI__;
+  const sahip = 'giris-oneri-sayisal';
+  // Tek moduluk dinleyici: sayfa tekrar calistiginda dinleyiciler cogalmaz.
+  if (doc.defaultView[sahip]) {
+    doc.defaultView[sahip].veri = veri;
+    return;
+  }
+  const durum = {veri};
+  doc.defaultView[sahip] = durum;
+  const stil = doc.createElement('style');
+  stil.textContent = `.giris-oneri-menu {position:fixed;z-index:99998;background:#2c3e50;border:1px solid #4a587f;border-radius:10px;box-shadow:0 12px 28px #0f172a50;max-height:240px;overflow-y:auto;padding:4px 0;box-sizing:border-box}
+  .giris-oneri-satir {display:block;width:100%;padding:8px 12px;border:0;border-bottom:1px solid #ffffff18;background:transparent;color:#fff;text-align:left;cursor:pointer;font:12.5px sans-serif}
+  .giris-oneri-satir:hover,.giris-oneri-satir:focus {background:#164e63;outline:2px solid #80d0dd}
+  .giris-oneri-alt {display:block;color:#cbd5e1;font-size:11px;margin-top:2px}`;
+  doc.head.appendChild(stil);
+  const wrap = el => el && el.closest('div[data-testid="stTextInput"]');
+  const etiket = el => { const w = wrap(el); return w?.querySelector('label')?.textContent?.trim() || ''; };
+  const nums = ['En (cm)','Boy (cm)','Adet','Miktar','Alış Fiyat(₺)','KDV (%)'];
+  const tur = el => {
+    const t = etiket(el);
+    if (t.includes('Tedarikçi / Cari')) return 'cari';
+    if (t.includes('Ürün Adı')) return 'stok';
+    return null;
+  };
+  const sayisal = el => el?.tagName === 'INPUT' && el.getAttribute('placeholder') === '0,00' && nums.some(x => etiket(el).includes(x));
+  function ata(el, value) {
+    const setter = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, 'value').set;
+    setter.call(el, value);
+    if (el._valueTracker) el._valueTracker.setValue('');
+    el.dispatchEvent(new window.parent.Event('input', {bubbles:true}));
+    el.dispatchEvent(new window.parent.Event('change', {bubbles:true}));
+  }
+  function kapat() {doc.getElementById('giris-oneri-aktif')?.remove();}
+  function kucuk(v) {return String(v || '').replace(/İ/g,'i').replace(/I/g,'ı').toLocaleLowerCase('tr-TR');}
+  function oneriGoster(el) {
+    kapat();
+    const t=tur(el), q=kucuk(el.value).trim();
+    if (!t || !q) return;
+    const list=durum.veri[t].filter(x => kucuk(x.ad).includes(q) || kucuk(x.kod).includes(q)).slice(0,8);
+    if (!list.length) return;
+    const r=el.getBoundingClientRect();
+    const menu=doc.createElement('div');menu.id='giris-oneri-aktif';menu.className='giris-oneri-menu';
+    const w=Math.min(Math.max(r.width,240),doc.documentElement.clientWidth-16);
+    menu.style.width=w+'px'; menu.style.left=Math.max(8,Math.min(r.left,doc.documentElement.clientWidth-w-8))+'px';
+    menu.style.top=(r.bottom+4)+'px';
+    for (const x of list) {
+      const b=doc.createElement('button');b.type='button';b.className='giris-oneri-satir';
+      const title=doc.createElement('strong');title.textContent=x.ad;
+      const sub=doc.createElement('span');sub.className='giris-oneri-alt';sub.textContent=t==='stok' ? [x.kod,x.birim].filter(Boolean).join(' • ') : (x.kod || 'Cari Kart');
+      b.append(title,sub);
+      b.addEventListener('pointerdown',e => e.preventDefault());
+      b.addEventListener('click',() => {ata(el,x.ad);kapat();});
+      menu.appendChild(b);
+    }
+    doc.body.appendChild(menu);
+  }
+  function bicim(raw, tamamla, kdv) {
+    if (kdv) return String(raw).replace(/\D/g,'').slice(0,2);
+    let v=String(raw || '').replace(/[^0-9.,]/g,'');
+    if (!v) return '';
+    let tam,kesir,virgul=v.lastIndexOf(',');
+    if (virgul>=0) {
+      tam=v.slice(0,virgul).replace(/\D/g,'');
+      kesir=v.slice(virgul+1).replace(/\D/g,'').slice(0,2);
+    } else if (/^\d+\.\d{1,2}$/.test(v)) {
+      [tam,kesir]=v.split('.');
+    } else { tam=v.replace(/\D/g,'');kesir=null; }
+    tam=tam.replace(/^0+(?=\d)/,'') || '0';
+    const sonuc=tam.replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+    if (kesir!==null) return sonuc+','+(tamamla?kesir.padEnd(2,'0'):kesir);
+    return sonuc+(tamamla?',00':'');
+  }
+  doc.addEventListener('focusin', e => {
+    const el=e.target;
+    if (tur(el)) oneriGoster(el);
+    if (sayisal(el)) {
+      el.setAttribute('inputmode', etiket(el).includes('KDV')?'numeric':'decimal');
+      // Buyutme yok: kutu yerinde kalir. Varsayilan sifir secilir.
+      if (el.value==='0,00') el.select();
+    }
+  });
+  doc.addEventListener('input', e => {
+    const el=e.target;
+    if (tur(el)) { if(e.isTrusted) oneriGoster(el); return; }
+    if (!sayisal(el) || !e.isTrusted) return;
+    const yeni=bicim(el.value,false,etiket(el).includes('KDV'));
+    if (yeni!==el.value) {
+      const fark=yeni.length-el.value.length;
+      const cursor=el.selectionStart ?? el.value.length;
+      ata(el,yeni);
+      try {el.setSelectionRange(Math.max(0,cursor+fark),Math.max(0,cursor+fark));}catch(_){}
+    }
+  });
+  doc.addEventListener('focusout',e => {
+    const el=e.target;
+    if (sayisal(el) && el.value) {
+      const kdv=etiket(el).includes('KDV');
+      // Kurus tamamlamasi yalnizca olcu, miktar ve fiyat icin.
+      if (!kdv) {const yeni=bicim(el.value,true,false);if (yeni!==el.value) ata(el,yeni);}
+    }
+    if (tur(el)) setTimeout(() => {if (!doc.getElementById('giris-oneri-aktif')?.contains(doc.activeElement)) kapat();},150);
+  });
+  doc.addEventListener('pointerdown',e => {
+    const menu=doc.getElementById('giris-oneri-aktif');
+    if (menu && !menu.contains(e.target) && !tur(e.target)) kapat();
+  },true);
+  window.parent.addEventListener('scroll',kapat,true);
+})();
+</script>
+""".replace('__VERI__', veri)
+    components.html(html, height=0, width=0)
+
+
 def stok_giris_sayfasi():
     init_db()
     mobil_css_yukle()
@@ -2062,6 +2192,8 @@ def stok_giris_sayfasi():
             
 
 
+
+    giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar)
 
 # mobil_ana_ekran.py uyumluluk sarmalayıcıları
 def fatura_giris_ekrani_bileseni(*args, **kwargs):
