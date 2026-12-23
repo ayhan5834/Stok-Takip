@@ -1026,7 +1026,8 @@ def stok_karti_bileseni():
             if duzenleme_aktif:
                 st.caption(f"Seçili ID: #{st.session_state['secili_id']}")
 
-        c1, c2, c3 = st.columns([1.0, 1.2, 0.9], gap="small")
+        # İlk satır: Stok Kodu ve Stok Adı yan yana
+        c1, c2 = st.columns([1.0, 1.5], gap="small")
         with c1:
             otomatik_kod = otomatik_kod_uret(df_all)
             if duzenleme_aktif:
@@ -1038,10 +1039,13 @@ def stok_karti_bileseni():
             st.text_input("Stok Kodu", value=otomatik_kod, disabled=True)
         with c2:
             stok_adi = st.text_input("Stok Adı *", placeholder="", key=k_ad)
+
+        # İkinci satır: Birim ve Stok Türü yan yana
+        c3, c4 = st.columns([1.0, 1.5], gap="small")
         with c3:
             birim = st.selectbox("Birim", BIRIM_SECENEKLERI, key=k_birim)
-
-        kategori = st.text_input("Stok Türü / Kategori", placeholder="", key=k_kat)
+        with c4:
+            kategori = st.text_input("Stok Türü / Kategori", placeholder="", key=k_kat)
 
         with st.expander("⚙️ Fiyat & Kritik Stok Seviyesi (Opsiyonel)", expanded=False):
             f_col1, f_col2, f_col3 = st.columns(3, gap="small")
