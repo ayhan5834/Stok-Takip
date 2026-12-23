@@ -111,11 +111,16 @@ class _PgPoolConn:
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self._conn is None:
             return False
+
         try:
             if exc_type is not None:
                 self._conn.rollback()
             else:
-                self._conn.commit()
+                try:
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
         finally:
             if self._from_pool and self._pool is not None:
                 self._pool.putconn(self._conn)
@@ -153,7 +158,8 @@ def verileri_getir():
             df["kategori"] = df[alt_isim]
     if "kategori" not in df.columns:
         df["kategori"] = "Genel"
-    df["kategori"] = df["kategori"].fillna("Genel").replace("", "Genel")
+    else:
+        df["kategori"] = df["kategori"].fillna("Genel").replace("", "Genel")
 
     for alt_kritik in ["kritik_seviye", "kritik_miktar", "min_stok"]:
         if "kritik_stok" not in df.columns and alt_kritik in df.columns:
@@ -216,9 +222,11 @@ def metni_sayiya_cevir(deger: str) -> float:
 
 
 def sayiyi_metne_cevir(sayi: float) -> str:
-    if sayi is None or float(sayi) == 0.0:
-        return "0,00"
-    return f"{float(sayi):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    try:
+        deger = float(sayi or 0.0)
+    except (TypeError, ValueError):
+        deger = 0.0
+    return f"{deger:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def canli_para_formati_aktif_et():
@@ -229,12 +237,12 @@ def canli_para_formati_aktif_et():
             const doc = window.parent.document;
 
             function nativeInputSet(input, value) {
-                const proto = window.HTMLInputElement.prototype;
+                const proto = window.parent.HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
                 if (setter) setter.call(input, value);
                 else input.value = value;
                 if (input._valueTracker) input._valueTracker.setValue("");
-                input.dispatchEvent(new Event("input", { bubbles: true }));
+                input.dispatchEvent(new window.parent.Event("input", { bubbles: true }));
             }
 
             function degeriFormatla(rawVal, blurTamamla = false) {
@@ -905,6 +913,7 @@ def apply_cikis_eslesik_styles():
         unsafe_allow_html=True,
     )
 
+
 def stok_karti_bileseni():
     apply_cikis_eslesik_styles()
 
@@ -1020,6 +1029,12 @@ def stok_karti_bileseni():
         c1, c2, c3 = st.columns([1.0, 1.2, 0.9], gap="small")
         with c1:
             otomatik_kod = otomatik_kod_uret(df_all)
+            if duzenleme_aktif:
+                secili_satir = df_all.loc[
+                    df_all["id"].astype(str) == str(st.session_state["secili_id"])
+                ]
+                if not secili_satir.empty:
+                    otomatik_kod = str(secili_satir.iloc[0]["stok_kodu"] or "")
             st.text_input("Stok Kodu", value=otomatik_kod, disabled=True)
         with c2:
             stok_adi = st.text_input("Stok Adı *", placeholder="", key=k_ad)
@@ -1068,6 +1083,11 @@ def stok_karti_bileseni():
                         with get_connection() as conn:
                             with conn.cursor() as cur:
                                 sutunlar = _get_stok_table_columns(cur)
+                                zorunlu = {"id", "stok_adi"}
+                                if not sutunlar or not zorunlu.issubset(sutunlar):
+                                    raise RuntimeError(
+                                        "public.stok_kartlari tablosunda gerekli 'id' veya 'stok_adi' sütunu bulunamadı."
+                                    )
                                 mevcut_kodlar = []
                                 if "stok_kodu" in sutunlar:
                                     cur.execute("SELECT stok_kodu FROM public.stok_kartlari")
@@ -1078,18 +1098,27 @@ def stok_karti_bileseni():
                                 eklendi = False
                                 for _ in range(50):
                                     alanlar = {}
-                                    if "stok_kodu" in sutunlar: alanlar["stok_kodu"] = kod_kayit
-                                    if "stok_adi" in sutunlar: alanlar["stok_adi"] = ad_temiz
-                                    if "birim" in sutunlar: alanlar["birim"] = birim
-                                    if kat_kolon: alanlar[kat_kolon] = kat_kayit
-                                    if "alis_fiyati" in sutunlar: alanlar["alis_fiyati"] = alis_val
-                                    if "satis_fiyati" in sutunlar: alanlar["satis_fiyati"] = satis_val
-                                    if "miktar" in sutunlar: alanlar["miktar"] = 0.0
-                                    if kritik_kolon: alanlar[kritik_kolon] = kritik_val
+                                    if "stok_kodu" in sutunlar:
+                                        alanlar["stok_kodu"] = kod_kayit
+                                    alanlar["stok_adi"] = ad_temiz
+                                    if "birim" in sutunlar:
+                                        alanlar["birim"] = birim
+                                    if kat_kolon:
+                                        alanlar[kat_kolon] = kat_kayit
+                                    if "alis_fiyati" in sutunlar:
+                                        alanlar["alis_fiyati"] = alis_val
+                                    if "satis_fiyati" in sutunlar:
+                                        alanlar["satis_fiyati"] = satis_val
+                                    if "miktar" in sutunlar:
+                                        alanlar["miktar"] = 0.0
+                                    if kritik_kolon:
+                                        alanlar[kritik_kolon] = kritik_val
+                                    if not alanlar:
+                                        raise RuntimeError("Kaydedilecek sütun bulunamadı.")
                                     try:
                                         cur.execute("SAVEPOINT sp_stok_insert")
                                         cur.execute(
-                                            f"INSERT INTO public.stok_kartlari ({', '.join(alanlar.keys())}) VALUES ({', '.join(['%s']*len(alanlar))})",
+                                            f"INSERT INTO public.stok_kartlari ({', '.join(alanlar.keys())}) VALUES ({', '.join(['%s'] * len(alanlar))})",
                                             list(alanlar.values()),
                                         )
                                         cur.execute("RELEASE SAVEPOINT sp_stok_insert")
@@ -1100,7 +1129,7 @@ def stok_karti_bileseni():
                                         m = re.search(r"(\d+)$", kod_kayit)
                                         kod_kayit = f"STK-{(int(m.group(1)) + 1) if m else 1:04d}"
                                 if not eklendi:
-                                    raise RuntimeError("Otomatik kod üretilemedi")
+                                    raise RuntimeError("Otomatik kod üretilemedi. Kayıt kodunu kontrol edin.")
                         verileri_getir.clear()
                         st.session_state["_bildirim"] = ("success", f"'{ad_temiz}' ({kod_kayit}) kaydedildi!")
                         formu_hazirla(None)
@@ -1118,17 +1147,30 @@ def stok_karti_bileseni():
                         with get_connection() as conn:
                             with conn.cursor() as cur:
                                 sutunlar = _get_stok_table_columns(cur)
+                                if not {"id", "stok_adi"}.issubset(sutunlar):
+                                    raise RuntimeError(
+                                        "public.stok_kartlari tablosunda gerekli 'id' veya 'stok_adi' sütunu bulunamadı."
+                                    )
                                 kat_kolon = next((c for c in ["kategori", "stok_turu", "tur", "grup"] if c in sutunlar), None)
                                 kritik_kolon = next((c for c in ["kritik_stok", "kritik_seviye", "kritik_miktar", "min_stok"] if c in sutunlar), None)
-                                alanlar = {}
-                                if "stok_adi" in sutunlar: alanlar["stok_adi"] = ad_temiz
-                                if "birim" in sutunlar: alanlar["birim"] = birim
-                                if kat_kolon: alanlar[kat_kolon] = baslik_harfleri_buyut(kategori) or "Genel"
-                                if "alis_fiyati" in sutunlar: alanlar["alis_fiyati"] = alis_val
-                                if "satis_fiyati" in sutunlar: alanlar["satis_fiyati"] = satis_val
-                                if kritik_kolon: alanlar[kritik_kolon] = kritik_val
+                                alanlar = {"stok_adi": ad_temiz}
+                                if "birim" in sutunlar:
+                                    alanlar["birim"] = birim
+                                if kat_kolon:
+                                    alanlar[kat_kolon] = baslik_harfleri_buyut(kategori) or "Genel"
+                                if "alis_fiyati" in sutunlar:
+                                    alanlar["alis_fiyati"] = alis_val
+                                if "satis_fiyati" in sutunlar:
+                                    alanlar["satis_fiyati"] = satis_val
+                                if kritik_kolon:
+                                    alanlar[kritik_kolon] = kritik_val
                                 set_sql = ", ".join(f"{k}=%s" for k in alanlar.keys())
-                                cur.execute(f"UPDATE public.stok_kartlari SET {set_sql} WHERE id=%s", list(alanlar.values()) + [st.session_state["secili_id"]])
+                                cur.execute(
+                                    f"UPDATE public.stok_kartlari SET {set_sql} WHERE id=%s",
+                                    list(alanlar.values()) + [st.session_state["secili_id"]],
+                                )
+                                if cur.rowcount == 0:
+                                    raise RuntimeError("Güncellenecek stok kaydı bulunamadı.")
                         verileri_getir.clear()
                         st.session_state["_bildirim"] = ("success", "Stok kartı güncellendi!")
                         formu_hazirla(None)
@@ -1142,6 +1184,8 @@ def stok_karti_bileseni():
                     with get_connection() as conn:
                         with conn.cursor() as cur:
                             cur.execute("DELETE FROM public.stok_kartlari WHERE id=%s", (st.session_state["secili_id"],))
+                            if cur.rowcount == 0:
+                                raise RuntimeError("Silinecek stok kaydı bulunamadı.")
                     verileri_getir.clear()
                     st.session_state["_bildirim"] = ("warning", "Kayıt silindi.")
                     formu_hazirla(None)
