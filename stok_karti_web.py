@@ -975,6 +975,15 @@ def stok_karti_bileseni():
             st.session_state[f"stk_satis_input_{yeni_rev}"] = sayiyi_metne_cevir(row_dict.get("satis_fiyati", 0.0))
             st.session_state[f"stk_kritik_input_{yeni_rev}"] = sayiyi_metne_cevir(row_dict.get("kritik_stok", 0.0))
 
+    def mevcut_stogu_sec(secim_key, satirlar):
+        secilen_id = st.session_state.get(secim_key)
+        if secilen_id is None:
+            return
+        for satir in satirlar:
+            if str(satir.get("id")) == str(secilen_id):
+                formu_hazirla(satir)
+                return
+
     toplam_kart = len(df_all)
     stok_turu_sayisi = df_all["kategori"].nunique() if not df_all.empty else 0
     toplam_miktar = float(df_all["miktar"].sum()) if not df_all.empty else 0.0
@@ -1037,7 +1046,33 @@ def stok_karti_bileseni():
                     otomatik_kod = str(secili_satir.iloc[0]["stok_kodu"] or "")
             st.text_input("Stok Kodu", value=otomatik_kod, disabled=True)
         with c2:
-            stok_adi = st.text_input("Stok Adı *", placeholder="", key=k_ad)
+            stok_adi = st.text_input("Stok Adı *", placeholder="Ürün adını yazın", key=k_ad)
+
+        # Yazılan ada benzeyen kayıtlı ürünleri öner; seçim mevcut stok kartını açar.
+        arama_adi = tr_lower(" ".join(str(stok_adi or "").split()))
+        eslesen_stoklar = []
+        if arama_adi and not df_all.empty:
+            for _, stok_satiri in df_all.iterrows():
+                kayitli_ad = tr_lower(" ".join(str(stok_satiri.get("stok_adi") or "").split()))
+                if arama_adi in kayitli_ad:
+                    eslesen_stoklar.append(stok_satiri.to_dict())
+            eslesen_stoklar = eslesen_stoklar[:20]
+
+        if eslesen_stoklar:
+            secim_key = f"stk_mevcut_sec_{rev}"
+            secim_haritasi = {str(x["id"]): x for x in eslesen_stoklar}
+            secim_opsiyonlari = [""] + list(secim_haritasi.keys())
+            st.selectbox(
+                "Kayıtlı ürün bulundu — mevcut kartı seçin",
+                options=secim_opsiyonlari,
+                format_func=lambda x: (
+                    "Ürün seçin..." if not x else
+                    f"{secim_haritasi[x].get('stok_adi', '')}  ·  {secim_haritasi[x].get('stok_kodu', '')}"
+                ),
+                key=secim_key,
+                on_change=mevcut_stogu_sec,
+                args=(secim_key, eslesen_stoklar),
+            )
 
         # İkinci satır: Birim ve Stok Türü yan yana
         c3, c4 = st.columns([1.0, 1.5], gap="small")
@@ -1082,63 +1117,83 @@ def stok_karti_bileseni():
                 if not ad_temiz:
                     st.error("Lütfen Stok Adı giriniz.")
                 else:
-                    try:
-                        with get_connection() as conn:
-                            with conn.cursor() as cur:
-                                sutunlar = _get_stok_table_columns(cur)
-                                zorunlu = {"id", "stok_adi"}
-                                if not sutunlar or not zorunlu.issubset(sutunlar):
-                                    raise RuntimeError(
-                                        "public.stok_kartlari tablosunda gerekli 'id' veya 'stok_adi' sütunu bulunamadı."
-                                    )
-                                mevcut_kodlar = []
-                                if "stok_kodu" in sutunlar:
-                                    cur.execute("SELECT stok_kodu FROM public.stok_kartlari")
-                                    mevcut_kodlar = [r[0] for r in cur.fetchall()]
-                                kod_kayit = otomatik_kod_uret(pd.DataFrame({"stok_kodu": mevcut_kodlar}))
-                                kat_kolon = next((c for c in ["kategori", "stok_turu", "tur", "grup"] if c in sutunlar), None)
-                                kritik_kolon = next((c for c in ["kritik_stok", "kritik_seviye", "kritik_miktar", "min_stok"] if c in sutunlar), None)
-                                eklendi = False
-                                for _ in range(50):
-                                    alanlar = {}
-                                    if "stok_kodu" in sutunlar:
-                                        alanlar["stok_kodu"] = kod_kayit
-                                    alanlar["stok_adi"] = ad_temiz
-                                    if "birim" in sutunlar:
-                                        alanlar["birim"] = birim
-                                    if kat_kolon:
-                                        alanlar[kat_kolon] = kat_kayit
-                                    if "alis_fiyati" in sutunlar:
-                                        alanlar["alis_fiyati"] = alis_val
-                                    if "satis_fiyati" in sutunlar:
-                                        alanlar["satis_fiyati"] = satis_val
-                                    if "miktar" in sutunlar:
-                                        alanlar["miktar"] = 0.0
-                                    if kritik_kolon:
-                                        alanlar[kritik_kolon] = kritik_val
-                                    if not alanlar:
-                                        raise RuntimeError("Kaydedilecek sütun bulunamadı.")
-                                    try:
-                                        cur.execute("SAVEPOINT sp_stok_insert")
-                                        cur.execute(
-                                            f"INSERT INTO public.stok_kartlari ({', '.join(alanlar.keys())}) VALUES ({', '.join(['%s'] * len(alanlar))})",
-                                            list(alanlar.values()),
+                    aranacak_ad = tr_lower(" ".join(ad_temiz.split()))
+                    ayni_urun = df_all[
+                        df_all["stok_adi"].apply(
+                            lambda x: tr_lower(" ".join(str(x or "").split())) == aranacak_ad
+                        )
+                    ] if not df_all.empty else pd.DataFrame()
+                    if not ayni_urun.empty:
+                        mevcut = ayni_urun.iloc[0]
+                        st.error(
+                            f"'{ad_temiz}' zaten kayıtlı (Stok Kodu: {mevcut.get('stok_kodu', '-')}). "
+                            "Yeni kart açmayın; yukarıdaki kayıtlı ürün listesinden mevcut kartı seçin."
+                        )
+                    else:
+                        try:
+                            with get_connection() as conn:
+                                with conn.cursor() as cur:
+                                    sutunlar = _get_stok_table_columns(cur)
+                                    zorunlu = {"id", "stok_adi"}
+                                    if not sutunlar or not zorunlu.issubset(sutunlar):
+                                        raise RuntimeError(
+                                            "public.stok_kartlari tablosunda gerekli 'id' veya 'stok_adi' sütunu bulunamadı."
                                         )
-                                        cur.execute("RELEASE SAVEPOINT sp_stok_insert")
-                                        eklendi = True
-                                        break
-                                    except pg_errors.UniqueViolation:
-                                        cur.execute("ROLLBACK TO SAVEPOINT sp_stok_insert")
-                                        m = re.search(r"(\d+)$", kod_kayit)
-                                        kod_kayit = f"STK-{(int(m.group(1)) + 1) if m else 1:04d}"
-                                if not eklendi:
-                                    raise RuntimeError("Otomatik kod üretilemedi. Kayıt kodunu kontrol edin.")
-                        verileri_getir.clear()
-                        st.session_state["_bildirim"] = ("success", f"'{ad_temiz}' ({kod_kayit}) kaydedildi!")
-                        formu_hazirla(None)
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Kayıt eklenirken hata oluştu: {exc}")
+                                    cur.execute("SELECT id, stok_adi, stok_kodu FROM public.stok_kartlari")
+                                    mevcut_satirlar = cur.fetchall()
+                                    aranacak_ad = tr_lower(" ".join(ad_temiz.split()))
+                                    for mevcut_id, mevcut_ad, mevcut_kod in mevcut_satirlar:
+                                        kayitli_ad = tr_lower(" ".join(str(mevcut_ad or "").split()))
+                                        if kayitli_ad == aranacak_ad:
+                                            raise RuntimeError(
+                                                f"'{ad_temiz}' zaten kayıtlı (Stok Kodu: {mevcut_kod or '-'}). "
+                                                "Mevcut stok kartını kullanın."
+                                            )
+                                    mevcut_kodlar = [r[2] for r in mevcut_satirlar if r[2]]
+                                    kod_kayit = otomatik_kod_uret(pd.DataFrame({"stok_kodu": mevcut_kodlar}))
+                                    kat_kolon = next((c for c in ["kategori", "stok_turu", "tur", "grup"] if c in sutunlar), None)
+                                    kritik_kolon = next((c for c in ["kritik_stok", "kritik_seviye", "kritik_miktar", "min_stok"] if c in sutunlar), None)
+                                    eklendi = False
+                                    for _ in range(50):
+                                        alanlar = {}
+                                        if "stok_kodu" in sutunlar:
+                                            alanlar["stok_kodu"] = kod_kayit
+                                        alanlar["stok_adi"] = ad_temiz
+                                        if "birim" in sutunlar:
+                                            alanlar["birim"] = birim
+                                        if kat_kolon:
+                                            alanlar[kat_kolon] = kat_kayit
+                                        if "alis_fiyati" in sutunlar:
+                                            alanlar["alis_fiyati"] = alis_val
+                                        if "satis_fiyati" in sutunlar:
+                                            alanlar["satis_fiyati"] = satis_val
+                                        if "miktar" in sutunlar:
+                                            alanlar["miktar"] = 0.0
+                                        if kritik_kolon:
+                                            alanlar[kritik_kolon] = kritik_val
+                                        if not alanlar:
+                                            raise RuntimeError("Kaydedilecek sütun bulunamadı.")
+                                        try:
+                                            cur.execute("SAVEPOINT sp_stok_insert")
+                                            cur.execute(
+                                                f"INSERT INTO public.stok_kartlari ({', '.join(alanlar.keys())}) VALUES ({', '.join(['%s'] * len(alanlar))})",
+                                                list(alanlar.values()),
+                                            )
+                                            cur.execute("RELEASE SAVEPOINT sp_stok_insert")
+                                            eklendi = True
+                                            break
+                                        except pg_errors.UniqueViolation:
+                                            cur.execute("ROLLBACK TO SAVEPOINT sp_stok_insert")
+                                            m = re.search(r"(\d+)$", kod_kayit)
+                                            kod_kayit = f"STK-{(int(m.group(1)) + 1) if m else 1:04d}"
+                                    if not eklendi:
+                                        raise RuntimeError("Otomatik kod üretilemedi. Kayıt kodunu kontrol edin.")
+                            verileri_getir.clear()
+                            st.session_state["_bildirim"] = ("success", f"'{ad_temiz}' ({kod_kayit}) kaydedildi!")
+                            formu_hazirla(None)
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Kayıt eklenirken hata oluştu: {exc}")
 
         with satir1_col2:
             if st.button("✏️ Güncelle", type="primary" if guncelle_primary else "secondary", disabled=guncelle_pasif, use_container_width=True):
@@ -1154,6 +1209,18 @@ def stok_karti_bileseni():
                                     raise RuntimeError(
                                         "public.stok_kartlari tablosunda gerekli 'id' veya 'stok_adi' sütunu bulunamadı."
                                     )
+                                cur.execute(
+                                    "SELECT id, stok_adi, stok_kodu FROM public.stok_kartlari WHERE id <> %s",
+                                    (st.session_state["secili_id"],),
+                                )
+                                aranacak_ad = tr_lower(" ".join(ad_temiz.split()))
+                                for mevcut_id, mevcut_ad, mevcut_kod in cur.fetchall():
+                                    kayitli_ad = tr_lower(" ".join(str(mevcut_ad or "").split()))
+                                    if kayitli_ad == aranacak_ad:
+                                        raise RuntimeError(
+                                            f"'{ad_temiz}' başka bir stok kartında zaten kayıtlı "
+                                            f"(Stok Kodu: {mevcut_kod or '-'})."
+                                        )
                                 kat_kolon = next((c for c in ["kategori", "stok_turu", "tur", "grup"] if c in sutunlar), None)
                                 kritik_kolon = next((c for c in ["kritik_stok", "kritik_seviye", "kritik_miktar", "min_stok"] if c in sutunlar), None)
                                 alanlar = {"stok_adi": ad_temiz}
