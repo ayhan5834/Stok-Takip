@@ -939,7 +939,6 @@ def stok_karti_bileseni():
     for key, val in [
         ("form_rev", 0),
         ("secili_id", None),
-        ("stk_tur_filtre_kalici", "Tüm Türler"),
     ]:
         st.session_state.setdefault(key, val)
 
@@ -1208,19 +1207,8 @@ def stok_karti_bileseni():
             with col_menu:
                 gorunum_secimi = st.selectbox("Görünüm", options=["MobilKart", "ÖzelTablo"], label_visibility="collapsed", key="cikis_liste_gorunum")
 
-            mevcut_turler = ["Tüm Türler"] + sorted(df_all["kategori"].unique().tolist())
-            secilen_tur = st.selectbox(
-                "Stok Türü",
-                mevcut_turler,
-                index=mevcut_turler.index(st.session_state["stk_tur_filtre_kalici"])
-                if st.session_state["stk_tur_filtre_kalici"] in mevcut_turler else 0,
-                key=f"stk_tur_filtre_{rev}",
-            )
-            st.session_state["stk_tur_filtre_kalici"] = secilen_tur
-
+            # Tür filtresi kaldırıldı; liste tüm stok kayıtlarını gösterir.
             df_filt = df_all.copy()
-            if secilen_tur != "Tüm Türler":
-                df_filt = df_filt[df_filt["kategori"] == secilen_tur]
             q = tr_lower(arama_metni.strip())
             if q:
                 df_filt = df_filt[
