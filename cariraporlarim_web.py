@@ -723,22 +723,16 @@ def _inject_styles():
     st.markdown(
         """
         <style>
-        .block-container,
-        [data-testid="stAppViewBlockContainer"] {
-            max-width: 620px !important;
-            width: 100% !important;
-            margin-left: auto !important;
-            margin-right: auto !important;
-            padding-top: 20px !important;
-            padding-left: 14px !important;
-            padding-right: 14px !important;
-            padding-bottom: 96px !important;
-        }
         .cr-kpi-grid {
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 8px;
             margin: 8px 0 12px 0;
+        }
+        @media (max-width: 768px) {
+            .cr-kpi-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
         }
         .cr-kpi {
             background: #ffffff;
@@ -748,7 +742,6 @@ def _inject_styles():
             text-align: center;
             box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
             min-width: 0;
-            overflow: hidden;
         }
         .cr-kpi-lbl {
             font-size: 11px;
@@ -757,21 +750,17 @@ def _inject_styles():
             margin-bottom: 3px;
         }
         .cr-kpi-val {
-            font-size: clamp(12.5px, 3.5vw, 15px);
+            font-size: 13px;
             font-weight: 800;
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
         }
         .cr-kpi-sub {
-            font-size: 10.5px;
+            font-size: 10px;
             font-weight: 600;
             color: #64748b;
-            margin-top: 3px;
-            white-space: normal;
-            line-height: 1.25;
-            overflow-wrap: anywhere;
+            margin-top: 2px;
+            white-space: nowrap;
         }
         .cr-borc { color: #dc2626; }
         .cr-alacak { color: #16a34a; }
@@ -781,7 +770,7 @@ def _inject_styles():
             background: #ffffff;
             border: 1px solid #d1d5db;
             border-radius: 16px;
-            padding: 15px 16px;
+            padding: 16px 18px;
             margin-bottom: 12px;
             box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
         }
@@ -797,11 +786,11 @@ def _inject_styles():
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
             margin-bottom: 10px;
         }
         .cr-unvan {
-            font-size: 15.5px;
+            font-size: 16px;
             font-weight: 800;
             color: #0f172a;
             line-height: 1.25;
@@ -809,11 +798,11 @@ def _inject_styles():
         .cr-sag-grup {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 10px;
             flex-shrink: 0;
         }
         .cr-bakiye {
-            font-size: 14.5px;
+            font-size: 15px;
             font-weight: 800;
             color: #0f172a;
             white-space: nowrap;
@@ -895,6 +884,56 @@ def _inject_styles():
             padding-top: 14px;
             border-top: 1px solid #cbd5e1;
         }
+        /* Detay ekranı: ayrı kayan ekran (drawer/page) */
+        .cr-detay-ekran {
+            position: fixed;
+            inset: 0;
+            z-index: 999990;
+            background: #f8fafc;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 14px 16px 88px 16px;
+            transform: translateX(100%);
+            transition: transform 0.24s ease;
+            box-shadow: -8px 0 28px rgba(15, 23, 42, 0.14);
+        }
+        .cr-detay-ekran.acik {
+            transform: translateX(0);
+        }
+        .cr-detay-ustbar {
+            position: sticky;
+            top: -14px;
+            z-index: 2;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 12px;
+            padding: 10px 12px;
+            margin-bottom: 12px;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+        }
+        .cr-detay-geri {
+            border: 1px solid #cbd5e1;
+            background: #f1f5f9;
+            color: #0f172a;
+            border-radius: 10px;
+            padding: 7px 12px;
+            font-size: 13px;
+            font-weight: 800;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .cr-detay-ustbaslik {
+            font-size: 14px;
+            font-weight: 800;
+            color: #0f172a;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
         .cr-ekstre-ozet {
             background: #f8fafc;
             border: 1px solid #e2e8f0;
@@ -956,41 +995,6 @@ def _inject_styles():
         .cr-hs-tutar-borc { font-size: 12.5px; font-weight: 800; color: #dc2626; }
         .cr-hs-tutar-dusulen { font-size: 12.5px; font-weight: 800; color: #16a34a; }
         .cr-hs-kalan { font-size: 11px; font-weight: 700; color: #334155; margin-top: 3px; }
-
-        @media (max-width: 640px) {
-            .block-container,
-            [data-testid="stAppViewBlockContainer"] {
-                max-width: 100% !important;
-                padding-top: 14px !important;
-                padding-left: 10px !important;
-                padding-right: 10px !important;
-                padding-bottom: 92px !important;
-            }
-            [data-testid="stHorizontalBlock"] {
-                flex-wrap: wrap !important;
-                gap: 8px !important;
-            }
-            [data-testid="stHorizontalBlock"] > [data-testid="column"] {
-                flex: 1 1 100% !important;
-                width: 100% !important;
-                min-width: 100% !important;
-            }
-            details.cr-html-card {
-                padding: 13px 14px;
-            }
-            .cr-top-bar {
-                flex-wrap: wrap;
-                gap: 8px;
-            }
-            .cr-unvan {
-                font-size: 15px;
-            }
-            .cr-ekstre-3 {
-                grid-template-columns: 1fr;
-                gap: 6px;
-                text-align: left;
-            }
-        }
         </style>
         """,
         unsafe_allow_html=True,
