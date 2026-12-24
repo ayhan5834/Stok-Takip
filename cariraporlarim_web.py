@@ -6,9 +6,40 @@ import csv
 import html
 import io
 import sqlite3
+import os
+import json
+import math
+from decimal import Decimal
 from datetime import date, datetime
 from pathlib import Path
 import streamlit as st
+import streamlit.components.v1 as components
+
+def _database_url():
+    try:
+        url = st.secrets.get("DATABASE_URL", "")
+    except Exception:
+        url = ""
+    return str(url or os.environ.get("DATABASE_URL", "")).strip()
+
+
+def _is_pg():
+    return _database_url().startswith(("postgresql://", "postgres://"))
+
+
+def _pg_connect():
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+        return psycopg.connect(_database_url(),row_factory=dict_row,prepare_threshold=None)
+    except ImportError:
+        try:
+            import psycopg2
+            from psycopg2.extras import RealDictCursor
+            return psycopg2.connect(_database_url(),cursor_factory=RealDictCursor)
+        except ImportError:
+            raise RuntimeError("PostgreSQL için psycopg[binary] veya psycopg2-binary gereklidir.")
+
 
 BASE_DIR = Path(__file__).resolve().parent
 VARSAYILAN_EKSTRE_LIMIT = 5
@@ -46,6 +77,8 @@ def _tablo_satir_sayisi(conn: sqlite3.Connection, tablo: str) -> int:
 def _veritabani_bul() -> tuple[Path, dict[str, int]]:
     """Dort temel islemle ayni SQLite dosyasindan rapor al."""
     yol = BASE_DIR / "stok_takip.db"
+    if _is_pg():
+        return yol, {}
     if not yol.is_file():
         return yol, {}
     conn = sqlite3.connect(str(yol), timeout=10)
@@ -67,7 +100,7 @@ def _safe_float(val, default: float = 0.0) -> float:
         return default
     try:
         if isinstance(val, (int, float)):
-            return float(val)
+            return float(val) if math.isfinite(float(val)) else default
         s = str(val).strip().replace("₺", "").replace("TL", "").strip()
         if not s:
             return default
@@ -92,13 +125,13 @@ def _fmt_tl(val) -> str:
     return f"{'-' if neg else ''}{s} TL"
 
 
-def _fmt_bakiye_etiket(val) -> str:
+def _fmt_bakiye_etiket(val, grup="") -> str:
     num = _safe_float(val, 0.0)
-    if num < -0.005:
-        return f"{_fmt_tl(abs(num))} Borç"
-    if num > 0.005:
-        return f"{_fmt_tl(abs(num))} Alacak"
-    return _fmt_tl(0.0)
+    if abs(num) <= 0.005:
+        return _fmt_tl(0.0)
+    tedarikci = any(x in str(grup).casefold() for x in ("tedarik", "satıcı", "satici"))
+    etiket = ("Borç" if num > 0 else "Avans / Alacak") if tedarikci else ("Alacak" if num > 0 else "Avans / Borç")
+    return f"{_fmt_tl(abs(num))} {etiket}"
 
 
 def _fmt_sayi(val) -> str:
@@ -134,7 +167,49 @@ def _tarih_tr(val) -> str:
     return str(val or "").strip()
 
 
+def _postgres_verilerini_oku():
+    """PostgreSQL veri kaynağını değiştirmeyen, yalnızca okunur rapor görüntüsü."""
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.create_function("LOWER", 1, lambda v: v.casefold() if isinstance(v,str) else v)
+    conn = _pg_connect()
+    cur = conn.cursor()
+    try:
+        cur.execute("""SELECT table_name FROM information_schema.tables
+                       WHERE table_schema='public'""")
+        available = {r["table_name"] for r in cur.fetchall()}
+        for name in (*HAREKET_TABLOLARI, "cariler", "stok_giris_kalemleri",
+                     "stok_cikis_kalemleri", "alis_fatura_kalemleri", "satis_fatura_kalemleri"):
+            if name not in available:
+                continue
+            cur.execute("""SELECT column_name FROM information_schema.columns
+                WHERE table_schema='public' AND table_name=%s ORDER BY ordinal_position""", (name,))
+            columns = [r["column_name"] for r in cur.fetchall()]
+            if not columns:
+                continue
+            colsql = ",".join('"'+c.replace('"','""')+'"' for c in columns)
+            db.execute(f'CREATE TABLE "{name}" ({colsql})')
+            cur.execute(f'SELECT {colsql} FROM public."{name}"')
+            placeholders = ",".join("?" for _ in columns)
+            for row in cur.fetchall():
+                vals = [row[c] for c in columns]
+                vals = [json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list))
+                        else (str(v) if isinstance(v, (date, datetime, Decimal)) else v)
+                        for v in vals]
+                db.execute(f'INSERT INTO "{name}" VALUES ({placeholders})', vals)
+        db.commit()
+        return db
+    except Exception:
+        db.close()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 def _baglan(db_yol: str = DB_PATH_STR) -> sqlite3.Connection:
+    if _is_pg():
+        return _postgres_verilerini_oku()
     conn = sqlite3.connect(db_yol, timeout=15, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 15000")
@@ -157,69 +232,24 @@ def _kolon_bul(cols: set[str], adaylar: tuple[str, ...]) -> str | None:
     return None
 
 
-def _satir_bakiye_adimi(
-    kaynak: str,
-    tur_cf: str,
-    fis_cf: str,
-    borc_tutar: float,
-    alacak_tutar: float,
-    mevcut_bakiye: float,
-    alis_borc_gordu: bool,
-    kayitli_etki: float | None = None,
-) -> tuple[float, bool]:
-    """
-    Net bakiye işareti (kullanıcının carideki borç/alacak akışı):
-      - Negatif (< 0): Kullanıcının cariye borcu
-      - Pozitif (> 0): Borcun kapanması / alacak yönü
-    """
+def _satir_bakiye_adimi(kaynak: str, tur_cf: str, fis_cf: str,
+                        borc_tutar: float, alacak_tutar: float,
+                        mevcut_bakiye: float, alis_borc_gordu: bool,
+                        kayitli_etki: float | None = None) -> tuple[float,bool]:
+    """Cari kartıyla uyumlu: fatura (+), tahsilat/ödeme (-)."""
+    kaynak = str(kaynak or "").casefold()
     tur = str(tur_cf or "").casefold()
-    fis = str(fis_cf or "").strip().upper()
-    kay = str(kaynak or "").strip().casefold()
-    b_t = abs(_safe_float(borc_tutar, 0.0))
-    a_t = abs(_safe_float(alacak_tutar, 0.0))
-    tutar = b_t if b_t > 0 else a_t
-    bakiye = float(mevcut_bakiye or 0.0)
-    yeni_alis_borc_gordu = alis_borc_gordu
-
-    # 1) Ödeme (ODM-) -> Yapılan borç ödemesi borcu azaltır (bakiyeyi yukarı taşır)
-    if kay == "odemeler" or fis.startswith("ODM-") or any(k in tur for k in ("ödeme", "odeme")):
-        return bakiye + tutar, yeni_alis_borc_gordu
-
-    # 2) Stok Girişi / Alış (ALS-) -> Mal alma borcu doğurur (bakiyeyi negatifte artırır)
-    if kay in ("alis_faturalari", "stok_giris_belgeleri") or fis.startswith("ALS-") or any(
-        k in tur for k in ("alış", "alis", "stok giriş", "stok giris")
-    ):
-        yeni_alis_borc_gordu = True
-        return bakiye - tutar, yeni_alis_borc_gordu
-
-    # 3) Tahsilat (THS-) -> Bu senaryoda alınan para borç bakiyesini artırır
-    if kay == "tahsilatlar" or fis.startswith("THS-") or "tahsilat" in tur:
-        yeni_alis_borc_gordu = True
-        return bakiye - tutar, yeni_alis_borc_gordu
-
-    # 4) Satış / Stok Çıkış (STS-)
-    if kay in ("satis_faturalari", "stok_cikis_belgeleri") or fis.startswith("STS-") or any(
-        k in tur for k in ("satış", "satis", "stok çıkış", "stok cikis")
-    ):
-        return bakiye + tutar, yeni_alis_borc_gordu
-
-    if kay == "kasa_hareketleri" or "kasa" in tur:
-        if any(k in tur for k in ("çıkış", "cikis", "ödeme", "odeme", "gider")):
-            return bakiye + tutar, yeni_alis_borc_gordu
-        return bakiye - tutar, yeni_alis_borc_gordu
-
-    if kayitli_etki is not None and abs(kayitli_etki) > 0:
-        if kayitli_etki < 0:
-            yeni_alis_borc_gordu = True
-        return bakiye + kayitli_etki, yeni_alis_borc_gordu
-
-    if a_t > 0 and b_t == 0:
-        return bakiye + a_t, yeni_alis_borc_gordu
-    if b_t > 0 and a_t == 0:
-        yeni_alis_borc_gordu = True
-        return bakiye - b_t, yeni_alis_borc_gordu
-
-    return bakiye + (a_t - b_t), yeni_alis_borc_gordu
+    fis = str(fis_cf or "").upper()
+    tutar = abs(_safe_float(borc_tutar)) + abs(_safe_float(alacak_tutar))
+    if kaynak in ("odemeler","tahsilatlar") or fis.startswith(("ODM-","THS-")):
+        return round(mevcut_bakiye - tutar,2), alis_borc_gordu
+    if kaynak in ("stok_giris_belgeleri","alis_faturalari","stok_cikis_belgeleri","satis_faturalari") or fis.startswith(("ALS-","STS-")):
+        return round(mevcut_bakiye + tutar,2), alis_borc_gordu
+    if kaynak == "kasa_hareketleri":
+        return mevcut_bakiye, alis_borc_gordu
+    if kayitli_etki is not None:
+        return round(mevcut_bakiye + kayitli_etki,2), alis_borc_gordu
+    return round(mevcut_bakiye + alacak_tutar - borc_tutar,2), alis_borc_gordu
 
 
 def _satis_hareketi_mi(tur_str: str, fis_no: str, kaynak_str: str = "") -> bool:
@@ -268,7 +298,7 @@ def _cari_haritasini_yukle(conn: sqlite3.Connection) -> tuple[dict[str, dict], d
     c_kod = _kolon_bul(cols, ("cari_kodu", "CariKod", "MKod"))
     c_unvan = _kolon_bul(cols, ("ticari_unvan", "unvan", "cari_adi"))
     c_unvan_yedek = "unvan" if "unvan" in cols and c_unvan != "unvan" else None
-    c_grubu = _kolon_bul(cols, ("grubu", "grup"))
+    c_grubu = _kolon_bul(cols, ("grup", "grubu"))
     c_tel = _kolon_bul(cols, ("telefon",))
     c_ilce = _kolon_bul(cols, ("ilce",))
     c_il = _kolon_bul(cols, ("il",))
@@ -330,6 +360,8 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
     DB_PATH_STR = str(DB_PATH)
 
     conn = _baglan(DB_PATH_STR)
+    if _is_pg():
+        DB_SAYIMLARI = {t: _tablo_satir_sayisi(conn,t) for t in (*HAREKET_TABLOLARI,"cariler")}
     cari_map, unvan_to_kod = _cari_haritasini_yukle(conn)
     hareketler: list[dict] = []
     mevcut_belgeler: set[tuple[str, str]] = set()
@@ -509,7 +541,7 @@ def _hareketleri_yukle() -> tuple[list[dict], dict[str, dict], dict[str, int]]:
                 }
             )
 
-    if _tablo_var_mi(conn, "kasa_hareketleri"):
+    if False and _tablo_var_mi(conn, "kasa_hareketleri"):
         cols = _kolonlar(conn, "kasa_hareketleri")
         c_tarih = _kolon_bul(cols, ("tarih",))
         c_tur = _kolon_bul(cols, ("islem_turu",))
@@ -1039,8 +1071,8 @@ def cari_raporlarim_bileseni():
                 vade_d = ch.get("vade_obj")
                 if not vade_d:
                     continue
-                fark_gun = (bugun - vade_d).days
-                if vade_filtre == "Vadesi Geçmiş" and fark_gun <= 0:
+                fark_gun = (vade_d - bugun).days
+                if vade_filtre == "Vadesi Geçmiş" and fark_gun >= 0:
                     continue
                 if vade_filtre == "Vadesi Yaklaşıyor" and not (0 <= fark_gun <= 5):
                     continue
@@ -1188,7 +1220,7 @@ def cari_raporlarim_bileseni():
             elif son_b > 0 and son_a == 0:
                 yon_html = f"<span class='cr-yon-borc'>▼ Borç: {_fmt_tl(son_b)}</span>"
             else:
-                yon_html = f"<span class='cr-yon-notr'>{html.escape(_fmt_bakiye_etiket(net_firma))}</span>"
+                yon_html = f"<span class='cr-yon-notr'>{html.escape(_fmt_bakiye_etiket(net_firma, f_item.get('grup', '')))}</span>"
 
             vade_html = (
                 f"<div class='cr-kv'><span class='cr-lbl'>Son Vade</span>"
@@ -1237,7 +1269,7 @@ def cari_raporlarim_bileseni():
                     f"</div>"
                     f"<div class='cr-hs-sag'>"
                     f"<div class='{tutar_sinif}'>{tutar_metin}</div>"
-                    f"<div class='cr-hs-kalan'>{html.escape(_fmt_bakiye_etiket(ch['kalan_bakiye']))}</div>"
+                    f"<div class='cr-hs-kalan'>{html.escape(_fmt_bakiye_etiket(ch['kalan_bakiye'], f_item.get('grup', '')))}</div>"
                     f"</div>"
                     f"</div>"
                 )
@@ -1249,7 +1281,7 @@ def cari_raporlarim_bileseni():
                 f"<div class='cr-ekstre-3'>"
                 f"<div><div class='cr-ekstre-lbl'>Toplam Borç</div><div class='cr-ekstre-val cr-borc'>{_fmt_tl(f_item['borc'])}</div></div>"
                 f"<div><div class='cr-ekstre-lbl'>Alacak / Ödenen</div><div class='cr-ekstre-val cr-alacak'>{_fmt_tl(f_item['alacak'])}</div></div>"
-                f"<div><div class='cr-ekstre-lbl'>Kalan Bakiye</div><div class='cr-ekstre-val cr-net'>{html.escape(_fmt_bakiye_etiket(net_firma))}</div></div>"
+                f"<div><div class='cr-ekstre-lbl'>Kalan Bakiye</div><div class='cr-ekstre-val cr-net'>{html.escape(_fmt_bakiye_etiket(net_firma, f_item.get('grup', '')))}</div></div>"
                 f"</div>"
                 f"</div>"
                 f"{''.join(hareket_kartlari_html)}"
@@ -1280,6 +1312,40 @@ def cari_raporlarim_bileseni():
             )
 
             st.markdown(kart_tam_html, unsafe_allow_html=True)
+
+        components.html(
+            """
+            <script>
+            (function () {
+              const doc = window.parent.document;
+              if (window.parent.__crTekKartSolaKurulu) return;
+              window.parent.__crTekKartSolaKurulu = true;
+
+              doc.addEventListener("click", function (e) {
+                const summary = e.target.closest("details.cr-html-card > summary");
+                if (!summary) return;
+                const card = summary.parentElement;
+                const willOpen = !card.hasAttribute("open");
+
+                doc.querySelectorAll("details.cr-html-card[open]").forEach((d) => {
+                  if (d !== card) d.removeAttribute("open");
+                });
+
+                if (willOpen) {
+                  setTimeout(() => {
+                    card.scrollIntoView({ behavior: "smooth", block: "start", inline: "nearest" });
+                    const scroller = doc.querySelector("section.main") || doc.scrollingElement || doc.documentElement;
+                    if (scroller) scroller.scrollLeft = 0;
+                    window.parent.scrollTo({ left: 0, behavior: "smooth" });
+                  }, 60);
+                }
+              }, true);
+            })();
+            </script>
+            """,
+            height=0,
+            width=0,
+        )
 
     csv_buf = io.StringIO()
     writer = csv.writer(csv_buf, delimiter=";")

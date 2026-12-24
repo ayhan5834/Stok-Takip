@@ -778,6 +778,20 @@ def mobil_css_yukle():
             min-width: 0 !important;
             margin-left: auto !important;
         }
+        
+        /* ALT ISLEM BUTONLARI: 4 BUTON TEK SATIRDA ESIT GENISLIK */
+        div[data-testid="stHorizontalBlock"]:has([class*="st-key-sg_kaydet"]) {
+            gap: 4px !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has([class*="st-key-sg_kaydet"]) button {
+            height: 34px !important;
+            min-height: 34px !important;
+            padding: 0 2px !important;
+            font-size: 11px !important;
+            white-space: nowrap !important;
+            letter-spacing: -0.2px !important;
+        }
+
 
         /* KALEM SATIRI */
 
@@ -1351,8 +1365,8 @@ def belge_guncelle(belge_id: int, belge_no, belge_turu, islem_tarihi, cari_unvan
             cari_temiz = baslik_harfleri_buyut(cari_unvan)
             if pg:
                 cur.execute(
-                    "SELECT id FROM cariler WHERE unvan = %s OR cari_adi = %s",
-                    (cari_temiz, cari_temiz),
+                    "SELECT id FROM cariler WHERE LOWER(unvan) = LOWER(%s)",
+                    (cari_temiz,),
                 )
             else:
                 cur.execute(q_sql("SELECT id FROM cariler WHERE unvan = ?"), (cari_temiz,))
@@ -1366,11 +1380,11 @@ def belge_guncelle(belge_id: int, belge_no, belge_turu, islem_tarihi, cari_unvan
                 if pg:
                     cur.execute(
                         """
-                        INSERT INTO cariler (cari_kodu, cari_adi, unvan, grup, bakiye)
-                        VALUES (%s, %s, %s, 'Tedarikçi', 0.0)
+                        INSERT INTO cariler (cari_kodu, unvan, grup, bakiye)
+                        VALUES (%s, %s, 'Tedarikçi', 0.0)
                         RETURNING id
                         """,
-                        (cari_kodu, cari_temiz, cari_temiz),
+                        (cari_kodu, cari_temiz),
                     )
                     cari_id = cur.fetchone()["id"]
                 else:
@@ -1619,8 +1633,8 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
             cari_temiz = baslik_harfleri_buyut(cari_unvan)
             if pg:
                 cur.execute(
-                    "SELECT id FROM cariler WHERE unvan = %s OR cari_adi = %s",
-                    (cari_temiz, cari_temiz),
+                    "SELECT id FROM cariler WHERE LOWER(unvan) = LOWER(%s)",
+                    (cari_temiz,),
                 )
             else:
                 cur.execute(q_sql("SELECT id FROM cariler WHERE unvan = ?"), (cari_temiz,))
@@ -1634,11 +1648,11 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
                 if pg:
                     cur.execute(
                         """
-                        INSERT INTO cariler (cari_kodu, cari_adi, unvan, grup, bakiye)
-                        VALUES (%s, %s, %s, 'Tedarikçi', 0.0)
+                        INSERT INTO cariler (cari_kodu, unvan, grup, bakiye)
+                        VALUES (%s, %s, 'Tedarikçi', 0.0)
                         RETURNING id
                         """,
-                        (cari_kodu, cari_temiz, cari_temiz),
+                        (cari_kodu, cari_temiz),
                     )
                     cari_id = cur.fetchone()["id"]
                 else:
@@ -2077,7 +2091,14 @@ def giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar):
   const doc = win.document;
   const veri = __VERI__;
   const sahip = '__sg_oneri_durum__';
-  const durum = win[sahip] || (win[sahip] = { veri: veri, bagli: false, gozlemci: null });
+  if (win[sahip]?.temizle) win[sahip].temizle();
+    const kontrol = new AbortController();
+    const durum = {veri, bagli:false, gozlemci:null, temizle: () => {
+      kontrol.abort();
+      durum.gozlemci?.disconnect();
+      doc.getElementById('giris-oneri-aktif')?.remove();
+    }};
+    win[sahip] = durum;
   durum.veri = veri;
 
   if (!doc.getElementById('giris-oneri-stil')) {
@@ -2177,7 +2198,20 @@ def giris_oneri_ve_sayisal_format_aktif_et(cariler, stoklar):
       b.append(title, sub);
       b.addEventListener('pointerdown', e => e.preventDefault());
       b.addEventListener('click', () => {
-        nativeDegerYaz(el, x.ad, true);
+        nativeDegerYaz(el, baslikHarfleriBuyutCanli(x.ad), true);
+        if (t === 'stok' && x.birim) {
+          const alan = Array.from(doc.querySelectorAll('[data-testid="stSelectbox"]'))
+            .find(a => a.querySelector('label')?.textContent?.includes('Birim'));
+          const kutu = alan?.querySelector('input');
+          if (kutu && kutu.value !== x.birim) {
+            kutu.focus();
+            win.setTimeout(() => {
+              const secenek = Array.from(doc.querySelectorAll('[role="option"]'))
+                .find(o => o.textContent.trim() === x.birim);
+              if (secenek) secenek.click();
+            }, 50);
+          }
+        }
         kapat();
       });
       menu.appendChild(b);
@@ -2363,6 +2397,7 @@ def stok_giris_sayfasi():
                 "KDV (%)",
                 placeholder="00",
                 max_chars=2,
+                disabled=not faturali_giris,
                 key="sg_kdv",
                 on_change=_kdv_iki_hane_sinirla,
             )
@@ -2459,7 +2494,7 @@ def stok_giris_sayfasi():
         f_anlik = metni_sayiya_cevir(fiyat_str)
 
         if duzenleme_aktif and len(aktif_kalemler) == 1 and duzen_idx is None:
-            if urun_adi.strip() or m_anlik > 0 or f_anlik > 0:
+            if urun_adi.strip() and m_anlik > 0:
                 aktif_kalemler = [
                     {
                         **aktif_kalemler[0],
@@ -2492,7 +2527,7 @@ def stok_giris_sayfasi():
                 )
                 
 
-        kdv_oran = min(99.0, metni_sayiya_cevir(kdv_str))
+        kdv_oran = min(99.0, metni_sayiya_cevir(kdv_str)) if faturali_giris else 0.0
         ara_toplam = sum(float(x["tutar"]) for x in aktif_kalemler)
         kdv_tutar = round(ara_toplam * (kdv_oran / 100.0), 2)
         genel_toplam = round(ara_toplam + kdv_tutar, 2)
@@ -2511,10 +2546,10 @@ def stok_giris_sayfasi():
         )
 
         belge_turu = "Alış Faturası" if faturali_giris else "Faturasız Alış"
-        b1, b2 = st.columns(2, gap="small")
+        b1, b2, b3, b4 = st.columns(4, gap="small")
         with b1:
-            if st.button("💾 Kaydet", type="primary", disabled=duzenleme_aktif, use_container_width=True, key="sg_kaydet"):
-                ok, mesaj = belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_oran, aktif_kalemler)
+            if st.button("Kaydet", type="primary", disabled=duzenleme_aktif, use_container_width=True, key="sg_kaydet"):
+                ok, mesaj = belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_oran, kalemler)
                 if ok:
                     st.success(mesaj)
                     st.session_state["sg_reset_pending"] = True
@@ -2522,7 +2557,7 @@ def stok_giris_sayfasi():
                 else:
                     st.error(mesaj)
         with b2:
-            if st.button("✏️ Düzenle", type="primary" if duzenleme_aktif else "secondary", disabled=not duzenleme_aktif, use_container_width=True, key="sg_duzenle"):
+            if st.button("Düzenle", type="primary" if duzenleme_aktif else "secondary", disabled=not duzenleme_aktif, use_container_width=True, key="sg_duzenle"):
                 ok, mesaj = belge_guncelle(int(secili_id), belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_oran, aktif_kalemler)
                 if ok:
                     st.success(mesaj)
@@ -2530,10 +2565,8 @@ def stok_giris_sayfasi():
                     st.rerun()
                 else:
                     st.error(mesaj)
-
-        b3, b4 = st.columns(2, gap="small")
         with b3:
-            if st.button("🗑️ Sil", type="secondary", disabled=not duzenleme_aktif, use_container_width=True, key="sg_sil"):
+            if st.button("Sil", type="secondary", disabled=not duzenleme_aktif, use_container_width=True, key="sg_sil"):
                 ok, mesaj = belge_sil(int(secili_id))
                 if ok:
                     st.warning(mesaj)
@@ -2542,14 +2575,18 @@ def stok_giris_sayfasi():
                 else:
                     st.error(mesaj)
         with b4:
-            if st.button("🧹 Temizle", type="secondary", use_container_width=True, key="sg_temizle"):
+            if st.button("Temizle", type="secondary", use_container_width=True, key="sg_temizle"):
                 st.session_state["sg_reset_pending"] = True
                 st.rerun()
 
+
     if belgeler:
+        def _sg_liste_acik_tut():
+            st.session_state["sg_liste_acik"] = True
+
         with st.expander(
             f"📋 Stok Giriş Listesi ({ozet['toplam_belge']} Kayıt)",
-            expanded=False,
+            expanded=bool(st.session_state.get("sg_liste_acik", False)),
         ):
             col_ara, col_menu = st.columns([1.95, 0.72], gap="small")
             with col_ara:
@@ -2558,7 +2595,9 @@ def stok_giris_sayfasi():
                     placeholder="🔍 Ara...",
                     label_visibility="collapsed",
                     key="sg_liste_arama",
+                    on_change=_sg_liste_acik_tut,
                 )
+            
             with col_menu:
                 gorunum_secimi = st.selectbox(
                     "Görünüm",
@@ -2584,7 +2623,10 @@ def stok_giris_sayfasi():
                 gosterilen_belgeler = belgeler
 
             if not gosterilen_belgeler:
-                st.info("Arama kriterine uygun kayıt bulunamadı.")
+                st.markdown(
+                    """<div class="sd-bos-durum" style="background:#f8fafc;border:1px dashed #cbd5e1;border-radius:14px;padding:1.5rem 1rem;text-align:center;color:#475569;margin-top:0.5rem;"><div style="font-size:1.4rem;margin-bottom:0.35rem;">📦</div><div style="font-weight:700;color:#1e293b;font-size:0.9rem;">Kayıt Bulunamadı</div><div style="font-size:0.78rem;color:#64748b;margin-top:0.2rem;">Arama veya filtre kriterlerine uygun stok kaydı mevcut değil.</div></div>""",
+                    unsafe_allow_html=True,
+                )
             elif gorunum_secimi == "ÖzelTablo":
                 from html import escape as _sg_escape
                 satirlar_html = "".join(
