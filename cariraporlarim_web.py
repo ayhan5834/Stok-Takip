@@ -884,6 +884,56 @@ def _inject_styles():
             padding-top: 14px;
             border-top: 1px solid #cbd5e1;
         }
+        /* Detay ekranı: ayrı kayan ekran (drawer/page) */
+        .cr-detay-ekran {
+            position: fixed;
+            inset: 0;
+            z-index: 999990;
+            background: #f8fafc;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 14px 16px 88px 16px;
+            transform: translateX(100%);
+            transition: transform 0.24s ease;
+            box-shadow: -8px 0 28px rgba(15, 23, 42, 0.14);
+        }
+        .cr-detay-ekran.acik {
+            transform: translateX(0);
+        }
+        .cr-detay-ustbar {
+            position: sticky;
+            top: -14px;
+            z-index: 2;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 12px;
+            padding: 10px 12px;
+            margin-bottom: 12px;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+        }
+        .cr-detay-geri {
+            border: 1px solid #cbd5e1;
+            background: #f1f5f9;
+            color: #0f172a;
+            border-radius: 10px;
+            padding: 7px 12px;
+            font-size: 13px;
+            font-weight: 800;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .cr-detay-ustbaslik {
+            font-size: 14px;
+            font-weight: 800;
+            color: #0f172a;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
         .cr-ekstre-ozet {
             background: #f8fafc;
             border: 1px solid #e2e8f0;
@@ -1276,6 +1326,10 @@ def cari_raporlarim_bileseni():
 
             ekstre_detay_html = (
                 f"<div class='cr-ekstre-icerik'>"
+                f"<div class='cr-detay-ustbar'>"
+                f"<button type='button' class='cr-detay-geri' data-cr-kapat='1'>← Listeye Dön</button>"
+                f"<span class='cr-detay-ustbaslik'>{html.escape(str(f_item['unvan']))}</span>"
+                f"</div>"
                 f"<div class='cr-ekstre-ozet'>"
                 f"<div class='cr-ekstre-baslik'>{html.escape(str(f_item['unvan']))} — Detaylı Ekstre ({f_item['hareket_sayisi']} işlem)</div>"
                 f"<div class='cr-ekstre-3'>"
@@ -1318,27 +1372,64 @@ def cari_raporlarim_bileseni():
             <script>
             (function () {
               const doc = window.parent.document;
-              if (window.parent.__crTekKartSolaKurulu) return;
-              window.parent.__crTekKartSolaKurulu = true;
+              if (window.parent.__crDetayEkranKurulu) return;
+              window.parent.__crDetayEkranKurulu = true;
+
+              function ekranOlustur() {
+                let ekran = doc.getElementById("cr-detay-ekran");
+                if (!ekran) {
+                  ekran = doc.createElement("div");
+                  ekran.id = "cr-detay-ekran";
+                  ekran.className = "cr-detay-ekran";
+                  doc.body.appendChild(ekran);
+                }
+                return ekran;
+              }
+
+              function ekranKapat() {
+                const ekran = doc.getElementById("cr-detay-ekran");
+                if (!ekran) return;
+                ekran.classList.remove("acik");
+                doc.querySelectorAll("details.cr-html-card[open]").forEach((d) => d.removeAttribute("open"));
+                const scroller = doc.querySelector("section.main") || doc.scrollingElement || doc.documentElement;
+                if (scroller) scroller.scrollLeft = 0;
+                window.parent.scrollTo({ left: 0, behavior: "smooth" });
+              }
 
               doc.addEventListener("click", function (e) {
+                const geriBtn = e.target.closest("[data-cr-kapat='1']");
+                if (geriBtn) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  ekranKapat();
+                  return;
+                }
+
+                const ok = e.target.closest("details.cr-html-card > summary .cr-ok-kutu");
                 const summary = e.target.closest("details.cr-html-card > summary");
-                if (!summary) return;
+                if (!ok && !summary) return;
+
                 const card = summary.parentElement;
-                const willOpen = !card.hasAttribute("open");
+                const icerik = card.querySelector(".cr-ekstre-icerik");
+                if (!icerik) return;
+
+                e.preventDefault();
+                e.stopPropagation();
 
                 doc.querySelectorAll("details.cr-html-card[open]").forEach((d) => {
                   if (d !== card) d.removeAttribute("open");
                 });
+                card.setAttribute("open", "");
 
-                if (willOpen) {
-                  setTimeout(() => {
-                    card.scrollIntoView({ behavior: "smooth", block: "start", inline: "nearest" });
-                    const scroller = doc.querySelector("section.main") || doc.scrollingElement || doc.documentElement;
-                    if (scroller) scroller.scrollLeft = 0;
-                    window.parent.scrollTo({ left: 0, behavior: "smooth" });
-                  }, 60);
-                }
+                const ekran = ekranOlustur();
+                ekran.innerHTML = "";
+                ekran.appendChild(icerik.cloneNode(true));
+                ekran.scrollTop = 0;
+                ekran.scrollLeft = 0;
+
+                requestAnimationFrame(() => {
+                  ekran.classList.add("acik");
+                });
               }, true);
             })();
             </script>
