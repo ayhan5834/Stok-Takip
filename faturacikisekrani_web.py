@@ -1993,6 +1993,7 @@ def _cikis_fatura_onizleme_ac(belge_id: int):
 
 def _cikis_fatura_onizleme_kapat():
     st.session_state["cikis_onizleme_belge_id"] = None
+    st.rerun()
 
 
 def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
@@ -2242,13 +2243,16 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             background: #0f4c5c;
             color: #ffffff;
         }
-        div[class*="st-key-cikis_onizleme_kapat"] {
+        div[class*="st-key-cikis_onizleme_kapat"],
+        div[class*="st-key-cikis_onizleme_kapat"] > div,
+        div[class*="st-key-cikis_onizleme_kapat"] button {
             position: fixed !important;
-            top: 10px !important;
-            right: 12px !important;
+            top: 12px !important;
+            right: 14px !important;
             left: auto !important;
-            z-index: 99999 !important;
-            width: auto !important;
+            z-index: 2147483647 !important;
+            pointer-events: auto !important;
+            isolation: isolate !important;
         }
         div[class*="st-key-cikis_onizleme_kapat"] button {
             background: #0f4c5c !important;
@@ -2258,7 +2262,8 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             padding: 6px 14px !important;
             font-size: 13px !important;
             font-weight: 700 !important;
-            box-shadow: 0 3px 10px rgba(0,0,0,0.18) !important;
+            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18) !important;
+            cursor: pointer !important;
         }
         @media print {
             div[class*="st-key-cikis_onizleme_kapat"],
@@ -2280,8 +2285,9 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         unsafe_allow_html=True,
     )
 
-    st.button("‹ Geri Dön", key="cikis_onizleme_kapat", on_click=_cikis_fatura_onizleme_kapat)
-    
+    with st.container():
+        st.button("‹ Geri Dön", key="cikis_onizleme_kapat", on_click=_cikis_fatura_onizleme_kapat)
+
     yazi_ile = _esc(_sayiyi_yaziya_cevir_tr(genel_toplam))
 
     satirlar_html = "".join(
@@ -2295,10 +2301,6 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         f'</tr>'
         for i, k in enumerate(belge.get("kalemler") or [], start=1)
     ) or '<tr><td colspan="6" style="text-align:center;">Kalem bulunamadı.</td></tr>'
-            
-
-
-        
 
     html_icerik = (
         f'<div class="sg-fatura-overlay"><div class="sg-fatura-kagit">'
@@ -2337,7 +2339,7 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         f'<div class="sg-ft-btn" onclick="if(navigator.share){{navigator.share({{title:\'{belge_no}\',text:\'{belge_turu_ust} - {format_tr(genel_toplam)} TL\'}});}}else{{alert(\'Paylaşım bu tarayıcıda desteklenmiyor.\');}}">🔗 Paylaş</div>'
         f'</div></div></div>'
     )
-    st.markdown(html_icerik, unsafe_allow_html=True)                
+    st.markdown(html_icerik, unsafe_allow_html=True)
 
 
 def fatura_cikis_ekrani_bileseni():
