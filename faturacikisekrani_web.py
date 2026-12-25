@@ -2243,33 +2243,45 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             background: #0f4c5c;
             color: #ffffff;
         }
-        div[class*="st-key-cikis_onizleme_kapat"],
-        div[class*="st-key-cikis_onizleme_kapat"] > div,
-        div[class*="st-key-cikis_onizleme_kapat"] button {
+        div[class*="st-key-cikis_onizleme_kapat"] {
             position: fixed !important;
             top: 12px !important;
             right: 14px !important;
             left: auto !important;
+            width: auto !important;
+            height: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
             z-index: 2147483647 !important;
             pointer-events: auto !important;
             isolation: isolate !important;
         }
         div[class*="st-key-cikis_onizleme_kapat"] button {
+            position: relative !important;
+            width: auto !important;
+            min-width: 108px !important;
+            height: 36px !important;
+            min-height: 36px !important;
             background: #0f4c5c !important;
             color: #ffffff !important;
-            border: none !important;
-            border-radius: 8px !important;
-            padding: 6px 14px !important;
+            border: 1px solid #0b3a46 !important;
+            border-radius: 10px !important;
+            padding: 0 14px !important;
             font-size: 13px !important;
             font-weight: 700 !important;
-            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18) !important;
+            line-height: 36px !important;
+            white-space: nowrap !important;
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22) !important;
             cursor: pointer !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
         }
-        @media print {
-            div[class*="st-key-cikis_onizleme_kapat"],
-            .sg-ft-aksiyonlar {
-                display: none !important;
-            }
+        div[class*="st-key-cikis_onizleme_kapat"] button:hover {
+            background: #0f766e !important;
+            color: #ffffff !important;
+        }
+                    
             .sg-fatura-overlay {
                 position: static !important;
                 background: #ffffff !important;
