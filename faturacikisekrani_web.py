@@ -2029,29 +2029,20 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
     ara_toplam = float(belge.get("ara_toplam") or 0.0)
     kdv_tutari = float(belge.get("kdv_tutari") or 0.0)
     genel_toplam = float(belge.get("genel_toplam") or 0.0)
-
-    satirlar_html = ""
-    for i, k in enumerate(belge.get("kalemler") or [], start=1):
-        miktar = float(k.get("miktar") or 0.0)
-        fiyat = float(k.get("birim_fiyat") or 0.0)
-        tutar = float(k.get("tutar") or 0.0)
-        kalem_kdv = round(tutar * (kdv_orani / 100.0), 2)
-        satirlar_html += f"""
-        <tr>
-            <td style="text-align:center;">{i}</td>
-            <td>{_esc(k.get('stok_adi') or '-')}</td>
-            <td style="text-align:center;">{format_tr(miktar)} {_esc(k.get('birim') or '')}</td>
-            <td style="text-align:right;">{format_tr(fiyat)} TL</td>
-            <td style="text-align:center;">%{format_tr(kdv_orani)}</td>
-            <td style="text-align:right;">{format_tr(kalem_kdv)} TL</td>
-            <td style="text-align:right;">{format_tr(tutar)} TL</td>
-        </tr>
-        """
-
-    if not satirlar_html:
-        satirlar_html = '<tr><td colspan="7" style="text-align:center;">Kalem bulunamadı.</td></tr>'
-
     yazi_ile = _esc(_sayiyi_yaziya_cevir_tr(genel_toplam))
+
+    satirlar_html = "".join(
+        f'<tr>'
+        f'<td style="text-align:center;">{i}</td>'
+        f'<td>{_esc(k.get("stok_adi") or "-")}</td>'
+        f'<td style="text-align:center;">{format_tr(float(k.get("miktar") or 0.0))} {_esc(k.get("birim") or "")}</td>'
+        f'<td style="text-align:right;">{format_tr(float(k.get("birim_fiyat") or 0.0))} TL</td>'
+        f'<td style="text-align:center;">%{format_tr(kdv_orani)}</td>'
+        f'<td style="text-align:right;">{format_tr(round(float(k.get("tutar") or 0.0) * (kdv_orani / 100.0), 2))} TL</td>'
+        f'<td style="text-align:right;font-weight:600;">{format_tr(float(k.get("tutar") or 0.0))} TL</td>'
+        f'</tr>'
+        for i, k in enumerate(belge.get("kalemler") or [], start=1)
+    ) or '<tr><td colspan="7" style="text-align:center;">Kalem bulunamadı.</td></tr>'
 
     st.markdown(
         """
@@ -2069,16 +2060,16 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             z-index: 99990 !important;
             background: #f4f6f8 !important;
             overflow-y: auto !important;
-            padding: 12px 12px 96px 12px !important;
+            padding: 10px 8px 130px 8px !important;
             animation: sgSlideInRight 0.28s ease-out;
         }
         .sg-fatura-kagit {
             max-width: 960px !important;
             width: 100% !important;
-            margin: 56px auto 24px auto !important;
+            margin: 48px auto 30px auto !important;
             background: #ffffff;
-            border-radius: 14px;
-            padding: 18px 16px !important;
+            border-radius: 12px;
+            padding: 14px 10px !important;
             box-shadow: 0 6px 24px rgba(15, 23, 42, 0.12);
             color: #0f172a;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -2087,109 +2078,106 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             border: 1.5px solid #334155;
             border-radius: 10px;
             overflow: hidden;
-            margin-bottom: 18px;
+            margin-bottom: 14px;
         }
         .sg-ft-alici-baslik {
             background: #f1f5f9;
-            padding: 7px 12px;
+            padding: 6px 10px;
             font-weight: 700;
-            font-size: 13px;
+            font-size: 12px;
             border-bottom: 1px solid #cbd5e1;
             color: #0f172a;
         }
         .sg-ft-alici-govde {
-            padding: 10px 12px;
-            font-size: 12.5px;
-            line-height: 1.55;
+            padding: 8px 10px;
+            font-size: 11.5px;
+            line-height: 1.45;
         }
         .sg-ft-orta {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 18px;
-            flex-wrap: wrap;
+            display: flex !important;
+            flex-direction: row !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            gap: 8px !important;
+            margin-bottom: 14px !important;
+            flex-wrap: nowrap !important;
         }
         .sg-ft-tur {
-            font-size: 22px;
+            font-size: 16px !important;
             font-weight: 800;
             color: #0f3a47;
-            letter-spacing: 0.3px;
+            letter-spacing: 0.2px;
             border-bottom: 3px solid #0f766e;
-            padding-bottom: 4px;
+            padding-bottom: 3px;
+            white-space: nowrap !important;
         }
         .sg-ft-bilgi-kutu {
             border: 1.5px solid #334155;
-            border-left: 5px solid #0f766e;
+            border-left: 4px solid #0f766e;
             border-radius: 8px;
-            padding: 8px 12px;
-            font-size: 12px;
-            line-height: 1.55;
+            padding: 6px 8px;
+            font-size: 10.5px;
+            line-height: 1.45;
             background: #ffffff;
-            min-width: 290px !important;
-            white-space: nowrap !important;
+            min-width: 0 !important;
+            flex-shrink: 1 !important;
         }
         .sg-ft-bilgi-satir {
-            display: grid;
-            grid-template-columns: max-content 1fr !important;
-            column-gap: 18px !important;
-            align-items: baseline;
+            display: flex !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+            white-space: nowrap !important;
+        }
+        .sg-ft-bilgi-etiket {
+            font-weight: 700;
+            color: #1e293b;
+        }
+        .sg-ft-bilgi-deger {
+            text-align: right;
+            color: #0f172a;
         }
         .sg-ft-tablo-wrap {
+            width: 100%;
             overflow-x: auto;
-            margin-bottom: 16px;
+            margin-bottom: 14px;
         }
         .sg-ft-tablo {
-            width: 100%;
+            width: 100% !important;
             border-collapse: collapse;
-            font-size: 11.5px;
+            font-size: 9.5px !important;
+            table-layout: auto !important;
         }
         .sg-ft-tablo th {
             background: #0f4c5c;
             color: #ffffff;
-            padding: 9px 6px;
+            padding: 6px 3px !important;
             border: 1px solid #0f4c5c;
             font-weight: 700;
             text-align: center;
-            white-space: nowrap;
+            line-height: 1.2;
         }
         .sg-ft-tablo td {
-            padding: 9px 6px;
+            padding: 6px 3px !important;
             border: 1px solid #cbd5e1;
             color: #0f172a;
             white-space: nowrap;
         }
-        .sg-ft-bilgi-deger {
-            text-align: right;
-            white-space: nowrap;
-        }
-            
-    
-        .sg-ft-bilgi-etiket {
-            font-weight: 700;
-            white-space: nowrap;
-            text-align: left;
-        }
-        .sg-ft-bilgi-deger {
-            text-align: right !important;
-            white-space: nowrap;
-        }
         .sg-ft-ozet-kutu {
-            width: 100%;
-            max-width: 440px !important;
+            width: 68% !important;
+            max-width: 380px !important;
             margin-left: auto;
             border: 1.5px solid #334155;
-            border-radius: 10px;
+            border-radius: 8px;
             overflow: hidden;
-            margin-bottom: 16px;
+            margin-bottom: 12px;
         }
         .sg-ft-ozet-tablo {
             width: 100%;
             border-collapse: collapse;
-            font-size: 12.5px;
+            font-size: 11px;
         }
         .sg-ft-ozet-tablo td {
-            padding: 8px 12px;
+            padding: 6px 8px;
             border-bottom: 1px solid #cbd5e1;
         }
         .sg-ft-ozet-tablo td:first-child {
@@ -2204,41 +2192,44 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         }
         .sg-ft-ozet-tablo tr:last-child td {
             border-bottom: none;
-            font-size: 15px;
+            font-size: 12.5px;
             font-weight: 800;
             color: #0f766e;
             background: #f0fdfa;
         }
         .sg-ft-alt-bilgi {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
-            gap: 10px;
-            margin: 14px 0 18px 0;
-            font-size: 12px;
-            flex-wrap: wrap;
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: flex-end !important;
+            gap: 8px !important;
+            margin: 10px 0 14px 0 !important;
+            font-size: 11px !important;
         }
         .sg-ft-imza {
             border: 1px solid #94a3b8;
             border-radius: 8px;
-            padding: 6px 18px;
+            padding: 5px 10px;
             text-align: center;
             color: #334155;
-            min-width: 130px;
-            min-height: 54px;
+            min-width: 110px;
+            min-height: 46px;
+            font-size: 10px;
+            font-weight: 600;
+            flex-shrink: 0;
         }
         .sg-ft-aksiyonlar {
             display: grid !important;
             grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-            gap: 10px !important;
-            margin-top: 14px !important;
+            gap: 6px !important;
+            margin-top: 10px !important;
+            padding-bottom: 16px !important;
         }
         .sg-ft-btn {
             border: 1.5px solid #0f4c5c;
-            border-radius: 10px;
-            padding: 11px 10px !important;
+            border-radius: 8px;
+            padding: 9px 4px !important;
             text-align: center;
-            font-size: 13px;
+            font-size: 11.5px !important;
             font-weight: 700;
             cursor: pointer;
             background: #ffffff;
@@ -2251,41 +2242,32 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         }
         div[class*="st-key-cikis_onizleme_kapat"] {
             position: fixed !important;
-            top: 12px !important;
-            right: 14px !important;
+            top: 10px !important;
+            right: 10px !important;
             left: auto !important;
             width: auto !important;
-            height: auto !important;
-            margin: 0 !important;
-            padding: 0 !important;
             z-index: 2147483647 !important;
-            pointer-events: auto !important;
-            isolation: isolate !important;
         }
         div[class*="st-key-cikis_onizleme_kapat"] button {
-            position: relative !important;
-            width: auto !important;
-            min-width: 108px !important;
-            height: 36px !important;
-            min-height: 36px !important;
+            min-width: 96px !important;
+            height: 34px !important;
+            min-height: 34px !important;
             background: #0f4c5c !important;
             color: #ffffff !important;
             border: 1px solid #0b3a46 !important;
-            border-radius: 10px !important;
-            padding: 0 14px !important;
-            font-size: 13px !important;
+            border-radius: 8px !important;
+            padding: 0 12px !important;
+            font-size: 12px !important;
             font-weight: 700 !important;
-            line-height: 36px !important;
-            white-space: nowrap !important;
             box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22) !important;
-            cursor: pointer !important;
-            display: inline-flex !important;
-            align-items: center !important;
-            justify-content: center !important;
         }
-        div[class*="st-key-cikis_onizleme_kapat"] button:hover {
-            background: #0f766e !important;
-            color: #ffffff !important;
+        @media screen and (min-width: 640px) {
+            .sg-ft-tur { font-size: 21px !important; }
+            .sg-ft-bilgi-kutu { font-size: 12px !important; padding: 8px 12px !important; }
+            .sg-ft-tablo { font-size: 11.5px !important; }
+            .sg-ft-tablo th, .sg-ft-tablo td { padding: 8px 6px !important; }
+            .sg-ft-ozet-kutu { width: 420px !important; }
+            .sg-ft-btn { font-size: 13px !important; padding: 11px 10px !important; }
         }
         @media print {
             div[class*="st-key-cikis_onizleme_kapat"],
@@ -2310,20 +2292,6 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
     with st.container():
         st.button("‹ Geri Dön", key="cikis_onizleme_kapat", on_click=_cikis_fatura_onizleme_kapat)
 
-    yazi_ile = _esc(_sayiyi_yaziya_cevir_tr(genel_toplam))
-
-    satirlar_html = "".join(
-        f'<tr>'
-        f'<td>{_esc(k.get("stok_adi") or "-")}</td>'
-        f'<td style="text-align:center;">{format_tr(float(k.get("miktar") or 0.0))} {_esc(k.get("birim") or "")}</td>'
-        f'<td style="text-align:right;">{format_tr(float(k.get("birim_fiyat") or 0.0))} TL</td>'
-        f'<td style="text-align:center;">%{format_tr(kdv_orani)}</td>'
-        f'<td style="text-align:right;">{format_tr(round(float(k.get("tutar") or 0.0) * (kdv_orani / 100.0), 2))} TL</td>'
-        f'<td style="text-align:right;">{format_tr(float(k.get("tutar") or 0.0))} TL</td>'
-        f'</tr>'
-        for i, k in enumerate(belge.get("kalemler") or [], start=1)
-    ) or '<tr><td colspan="6" style="text-align:center;">Kalem bulunamadı.</td></tr>'
-
     html_icerik = (
         f'<div class="sg-fatura-overlay"><div class="sg-fatura-kagit">'
         f'<div class="sg-ft-alici-kutu">'
@@ -2342,7 +2310,7 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         f'<div class="sg-ft-bilgi-satir"><span class="sg-ft-bilgi-etiket">Düzenleme Saati:</span><span class="sg-ft-bilgi-deger">{saat_str}</span></div>'
         f'</div></div>'
         f'<div class="sg-ft-tablo-wrap"><table class="sg-ft-tablo"><thead><tr>'
-        f'<th>Mal /<br>Hizmet</th><th>Miktar</th><th>Birim<br>Fiyat</th>'
+        f'<th>Sıra<br>No</th><th>Mal /<br>Hizmet</th><th>Miktar</th><th>Birim<br>Fiyat</th>'
         f'<th>KDV<br>Oranı</th><th>KDV<br>Tutarı</th><th>Mal Hizmet<br>Tutarı</th>'
         f'</tr></thead><tbody>{satirlar_html}</tbody></table></div>'
         f'<div class="sg-ft-ozet-kutu"><table class="sg-ft-ozet-tablo">'
@@ -2354,6 +2322,7 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         f'</table></div>'
         f'<div class="sg-ft-alt-bilgi">'
         f'<div><b>Yalnız:</b> {yazi_ile}</div>'
+        f'<div class="sg-ft-imza">Mali Mühür / İmza</div>'
         f'</div>'
         f'<div class="sg-ft-aksiyonlar">'
         f'<div class="sg-ft-btn" onclick="window.print()">🖨️ Yazdır</div>'
