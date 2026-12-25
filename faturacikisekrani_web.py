@@ -2061,20 +2061,24 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             to { transform: translateX(0); opacity: 1; }
         }
         .sg-fatura-overlay {
-            position: fixed;
-            inset: 0;
-            z-index: 99990;
-            background: #f4f6f8;
-            overflow-y: auto;
-            padding: 12px 10px 80px 10px;
+            position: fixed !important;
+            inset: 0 !important;
+            left: 0 !important;
+            width: 100vw !important;
+            max-width: 100vw !important;
+            z-index: 99990 !important;
+            background: #f4f6f8 !important;
+            overflow-y: auto !important;
+            padding: 12px 12px 96px 12px !important;
             animation: sgSlideInRight 0.28s ease-out;
         }
         .sg-fatura-kagit {
-            max-width: 720px;
-            margin: 44px auto 0 auto;
+            max-width: 960px !important;
+            width: 100% !important;
+            margin: 56px auto 24px auto !important;
             background: #ffffff;
             border-radius: 14px;
-            padding: 18px 14px;
+            padding: 18px 16px !important;
             box-shadow: 0 6px 24px rgba(15, 23, 42, 0.12);
             color: #0f172a;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -2122,12 +2126,13 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             font-size: 12px;
             line-height: 1.55;
             background: #ffffff;
-            min-width: 245px;
+            min-width: 290px !important;
+            white-space: nowrap !important;
         }
         .sg-ft-bilgi-satir {
             display: grid;
-            grid-template-columns: max-content 1fr;
-            column-gap: 14px;
+            grid-template-columns: max-content 1fr !important;
+            column-gap: 18px !important;
             align-items: baseline;
         }
         .sg-ft-tablo-wrap {
@@ -2171,7 +2176,7 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         }
         .sg-ft-ozet-kutu {
             width: 100%;
-            max-width: 340px;
+            max-width: 440px !important;
             margin-left: auto;
             border: 1.5px solid #334155;
             border-radius: 10px;
@@ -2223,21 +2228,22 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             min-height: 54px;
         }
         .sg-ft-aksiyonlar {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 8px;
-            margin-top: 10px;
+            display: grid !important;
+            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            gap: 10px !important;
+            margin-top: 14px !important;
         }
         .sg-ft-btn {
             border: 1.5px solid #0f4c5c;
             border-radius: 10px;
-            padding: 10px 6px;
+            padding: 11px 10px !important;
             text-align: center;
             font-size: 13px;
             font-weight: 700;
             cursor: pointer;
             background: #ffffff;
             color: #0f172a;
+            white-space: nowrap !important;
         }
         .sg-ft-btn-koyu {
             background: #0f4c5c;
@@ -2281,7 +2287,11 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             background: #0f766e !important;
             color: #ffffff !important;
         }
-                    
+        @media print {
+            div[class*="st-key-cikis_onizleme_kapat"],
+            .sg-ft-aksiyonlar {
+                display: none !important;
+            }
             .sg-fatura-overlay {
                 position: static !important;
                 background: #ffffff !important;
