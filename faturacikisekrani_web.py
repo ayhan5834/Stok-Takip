@@ -2033,7 +2033,6 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
 
     satirlar_html = "".join(
         f'<tr>'
-        f'<td style="text-align:center;">{i}</td>'
         f'<td>{_esc(k.get("stok_adi") or "-")}</td>'
         f'<td style="text-align:center;">{format_tr(float(k.get("miktar") or 0.0))} {_esc(k.get("birim") or "")}</td>'
         f'<td style="text-align:right;">{format_tr(float(k.get("birim_fiyat") or 0.0))} TL</td>'
@@ -2041,8 +2040,8 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         f'<td style="text-align:right;">{format_tr(round(float(k.get("tutar") or 0.0) * (kdv_orani / 100.0), 2))} TL</td>'
         f'<td style="text-align:right;font-weight:600;">{format_tr(float(k.get("tutar") or 0.0))} TL</td>'
         f'</tr>'
-        for i, k in enumerate(belge.get("kalemler") or [], start=1)
-    ) or '<tr><td colspan="7" style="text-align:center;">Kalem bulunamadı.</td></tr>'
+        for k in (belge.get("kalemler") or [])
+    ) or '<tr><td colspan="6" style="text-align:center;">Kalem bulunamadı.</td></tr>'
 
     st.markdown(
         """
@@ -2163,21 +2162,21 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             white-space: nowrap;
         }
         .sg-ft-ozet-kutu {
-            width: 68% !important;
-            max-width: 380px !important;
+            width: 58% !important;
+            max-width: 310px !important;
             margin-left: auto;
-            border: 1.5px solid #334155;
+            border: 1.2px solid #334155;
             border-radius: 8px;
             overflow: hidden;
-            margin-bottom: 12px;
+            margin-bottom: 10px;
         }
         .sg-ft-ozet-tablo {
             width: 100%;
             border-collapse: collapse;
-            font-size: 11px;
+            font-size: 9.8px;
         }
         .sg-ft-ozet-tablo td {
-            padding: 6px 8px;
+            padding: 4px 6px;
             border-bottom: 1px solid #cbd5e1;
         }
         .sg-ft-ozet-tablo td:first-child {
@@ -2192,7 +2191,7 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         }
         .sg-ft-ozet-tablo tr:last-child td {
             border-bottom: none;
-            font-size: 12.5px;
+            font-size: 11px;
             font-weight: 800;
             color: #0f766e;
             background: #f0fdfa;
@@ -2204,18 +2203,6 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             gap: 8px !important;
             margin: 10px 0 14px 0 !important;
             font-size: 11px !important;
-        }
-        .sg-ft-imza {
-            border: 1px solid #94a3b8;
-            border-radius: 8px;
-            padding: 5px 10px;
-            text-align: center;
-            color: #334155;
-            min-width: 110px;
-            min-height: 46px;
-            font-size: 10px;
-            font-weight: 600;
-            flex-shrink: 0;
         }
         .sg-ft-aksiyonlar {
             display: grid !important;
@@ -2266,7 +2253,10 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
             .sg-ft-bilgi-kutu { font-size: 12px !important; padding: 8px 12px !important; }
             .sg-ft-tablo { font-size: 11.5px !important; }
             .sg-ft-tablo th, .sg-ft-tablo td { padding: 8px 6px !important; }
-            .sg-ft-ozet-kutu { width: 420px !important; }
+            .sg-ft-ozet-kutu { width: 340px !important; max-width: 340px !important; }
+            .sg-ft-ozet-tablo { font-size: 11px; }
+            .sg-ft-ozet-tablo td { padding: 5px 9px; }
+            .sg-ft-ozet-tablo tr:last-child td { font-size: 13px; }
             .sg-ft-btn { font-size: 13px !important; padding: 11px 10px !important; }
         }
         @media print {
@@ -2310,7 +2300,7 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         f'<div class="sg-ft-bilgi-satir"><span class="sg-ft-bilgi-etiket">Düzenleme Saati:</span><span class="sg-ft-bilgi-deger">{saat_str}</span></div>'
         f'</div></div>'
         f'<div class="sg-ft-tablo-wrap"><table class="sg-ft-tablo"><thead><tr>'
-        f'<th>Sıra<br>No</th><th>Mal /<br>Hizmet</th><th>Miktar</th><th>Birim<br>Fiyat</th>'
+        f'<th>Mal /<br>Hizmet</th><th>Miktar</th><th>Birim<br>Fiyat</th>'
         f'<th>KDV<br>Oranı</th><th>KDV<br>Tutarı</th><th>Mal Hizmet<br>Tutarı</th>'
         f'</tr></thead><tbody>{satirlar_html}</tbody></table></div>'
         f'<div class="sg-ft-ozet-kutu"><table class="sg-ft-ozet-tablo">'
@@ -2322,7 +2312,6 @@ def _cikis_fatura_tam_ekran_onizleme_goster(belge: dict):
         f'</table></div>'
         f'<div class="sg-ft-alt-bilgi">'
         f'<div><b>Yalnız:</b> {yazi_ile}</div>'
-        f'<div class="sg-ft-imza">Mali Mühür / İmza</div>'
         f'</div>'
         f'<div class="sg-ft-aksiyonlar">'
         f'<div class="sg-ft-btn" onclick="window.print()">🖨️ Yazdır</div>'
