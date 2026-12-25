@@ -417,7 +417,75 @@ def tarih_metni_parse(tarih_str: str) -> date:
     return date.today()
 
 
-@st.cache_data(ttl=300)
+def _kod_stok_kartinda_var_mi(cur, kod: str) -> bool:
+    temiz = str(kod or "").strip()
+    if not temiz:
+        return False
+    if is_postgres():
+        cur.execute(
+            "SELECT 1 FROM stok_kartlari WHERE LOWER(TRIM(stok_kodu)) = LOWER(TRIM(%s)) LIMIT 1",
+            (temiz,),
+        )
+    else:
+        cur.execute(
+            q_sql("SELECT 1 FROM stok_kartlari WHERE LOWER(TRIM(stok_kodu)) = LOWER(TRIM(?)) LIMIT 1"),
+            (temiz,),
+        )
+    return cur.fetchone() is not None
+
+
+def _kod_stok_girisinde_var_mi(cur, kod: str, haric_belge_id: int | None = None) -> bool:
+    temiz = str(kod or "").strip()
+    if not temiz:
+        return False
+    if haric_belge_id is not None:
+        if is_postgres():
+            cur.execute(
+                """
+                SELECT 1 FROM stok_giris_belgeleri
+                WHERE LOWER(TRIM(belge_no)) = LOWER(TRIM(%s)) AND id <> %s
+                LIMIT 1
+                """,
+                (temiz, int(haric_belge_id)),
+            )
+        else:
+            cur.execute(
+                q_sql(
+                    """
+                    SELECT 1 FROM stok_giris_belgeleri
+                    WHERE LOWER(TRIM(belge_no)) = LOWER(TRIM(?)) AND id != ?
+                    LIMIT 1
+                    """
+                ),
+                (temiz, int(haric_belge_id)),
+            )
+    else:
+        if is_postgres():
+            cur.execute(
+                "SELECT 1 FROM stok_giris_belgeleri WHERE LOWER(TRIM(belge_no)) = LOWER(TRIM(%s)) LIMIT 1",
+                (temiz,),
+            )
+        else:
+            cur.execute(
+                q_sql("SELECT 1 FROM stok_giris_belgeleri WHERE LOWER(TRIM(belge_no)) = LOWER(TRIM(?)) LIMIT 1"),
+                (temiz,),
+            )
+    return cur.fetchone() is not None
+
+
+def belge_no_cakisma_kaynagi(kod: str, haric_belge_id: int | None = None) -> str | None:
+    """Önce stok_kartlari, sonra stok_giris_belgeleri kontrol eder."""
+    temiz = str(kod or "").strip()
+    if not temiz:
+        return None
+    with get_db_cursor() as cur:
+        if _kod_stok_kartinda_var_mi(cur, temiz):
+            return "stok_kartlari"
+        if _kod_stok_girisinde_var_mi(cur, temiz, haric_belge_id=haric_belge_id):
+            return "stok_giris_belgeleri"
+    return None
+
+
 def yeni_belge_no_uret():
     yil = datetime.now().year
     prefix = f"ALS-{yil}-"
@@ -427,13 +495,19 @@ def yeni_belge_no_uret():
             (f"{prefix}%",),
         )
         row = cur.fetchone()
-    if row and row["belge_no"]:
-        try:
-            son_no = int(row["belge_no"].split("-")[-1])
-            return f"{prefix}{son_no + 1:04d}"
-        except ValueError:
-            pass
-    return f"{prefix}0001"
+        son_no = 0
+        if row and row["belge_no"]:
+            try:
+                son_no = int(str(row["belge_no"]).split("-")[-1])
+            except ValueError:
+                son_no = 0
+
+        aday_no = son_no + 1
+        while True:
+            aday = f"{prefix}{aday_no:04d}"
+            if not _kod_stok_kartinda_var_mi(cur, aday) and not _kod_stok_girisinde_var_mi(cur, aday):
+                return aday
+            aday_no += 1
 
 
 @st.cache_data(ttl=300)
@@ -1225,6 +1299,7 @@ def mobil_css_yukle():
         unsafe_allow_html=True,
     )
 
+
 def _sayiyi_yaziya_cevir_tr(tutar: float) -> str:
     try:
         tutar = round(float(tutar or 0.0), 2)
@@ -1601,7 +1676,8 @@ def _fatura_tam_ekran_onizleme_goster(belge: dict):
         f'<div class="sg-ft-btn" onclick="if(navigator.share){{navigator.share({{title:\'{belge_no}\',text:\'{belge_turu_ust} - {format_tr(genel_toplam)} TL\'}});}}else{{alert(\'Paylaşım bu tarayıcıda desteklenmiyor.\');}}">🔗 Paylaş</div>'
         f'</div></div></div>'
     )
-    st.markdown(html_icerik, unsafe_allow_html=True)              
+    st.markdown(html_icerik, unsafe_allow_html=True)
+
 
 def formu_temizle_icerik():
     st.session_state["sg_belge_no"] = yeni_belge_no_uret()
@@ -1728,7 +1804,6 @@ def giris_belgesini_guncellemeye_al(belge_id: int):
 
     if kalemler:
         st.session_state["sg_duzenlenen_kalem_idx"] = 0
-            
 
 
 def _giris_etkilerini_geri_al(cur, belge_id: int):
@@ -1751,12 +1826,19 @@ def _giris_etkilerini_geri_al(cur, belge_id: int):
 
 
 def belge_guncelle(belge_id: int, belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kalemler):
-    if not belge_no.strip():
+    belge_no_temiz = str(belge_no or "").strip()
+    if not belge_no_temiz:
         return False, "Belge numarası boş olamaz."
     if not cari_unvan.strip():
         return False, "Tedarikçi / Cari adı girmelisiniz."
     if not kalemler:
         return False, "En az bir ürün kalemi girmelisiniz."
+
+    cakisma = belge_no_cakisma_kaynagi(belge_no_temiz, haric_belge_id=int(belge_id))
+    if cakisma == "stok_kartlari":
+        return False, f"'{belge_no_temiz}' kodu stok kartlarında kayıtlı! Güncelleme yapılmadı."
+    if cakisma == "stok_giris_belgeleri":
+        return False, f"'{belge_no_temiz}' numarası başka bir stok giriş belgesinde kayıtlı! Güncelleme yapılmadı."
 
     pg = is_postgres()
     yeni_stoklar = []
@@ -1813,7 +1895,7 @@ def belge_guncelle(belge_id: int, belge_no, belge_turu, islem_tarihi, cari_unvan
                     """
                 ),
                 (
-                    belge_no.strip(),
+                    belge_no_temiz,
                     belge_turu,
                     str(islem_tarihi),
                     cari_id,
@@ -1890,7 +1972,7 @@ def belge_guncelle(belge_id: int, belge_no, belge_turu, islem_tarihi, cari_unvan
             )
 
         st.cache_data.clear()
-        bilgi = f"{belge_no} numaralı belge güncellendi."
+        bilgi = f"{belge_no_temiz} numaralı belge güncellendi."
         if yeni_stoklar:
             bilgi += f" (Yeni stok kartı açıldı: {', '.join(yeni_stoklar)})"
         return True, bilgi
@@ -2022,12 +2104,21 @@ def ai_belge_analiz_et(img: Image.Image, cariler: list, stoklar: list):
 
 
 def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kalemler):
-    if not belge_no.strip():
+    belge_no_temiz = str(belge_no or "").strip()
+    if not belge_no_temiz:
         return False, "Belge numarası boş olamaz."
     if not cari_unvan.strip():
         return False, "Tedarikçi / Cari adı girmelisiniz."
     if not kalemler:
         return False, "En az bir ürün kalemi girmelisiniz."
+
+    cakisma = belge_no_cakisma_kaynagi(belge_no_temiz)
+    if cakisma == "stok_kartlari":
+        yeni_kod = yeni_belge_no_uret()
+        return False, f"'{belge_no_temiz}' kodu stok kartlarında zaten kayıtlı! Kayıt yapılmadı. Önerilen yeni kod: {yeni_kod}"
+    if cakisma == "stok_giris_belgeleri":
+        yeni_kod = yeni_belge_no_uret()
+        return False, f"'{belge_no_temiz}' fiş/fatura numarası stok girişlerinde zaten kayıtlı! Kayıt yapılmadı. Önerilen yeni kod: {yeni_kod}"
 
     pg = is_postgres()
     yeni_stoklar = []
@@ -2081,7 +2172,7 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
                     RETURNING id
                     """,
                     (
-                        belge_no.strip(),
+                        belge_no_temiz,
                         belge_turu,
                         str(islem_tarihi),
                         cari_id,
@@ -2104,7 +2195,7 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
                     ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 'STOK İŞLENDİ', ?)
                     """,
                     (
-                        belge_no.strip(),
+                        belge_no_temiz,
                         belge_turu,
                         str(islem_tarihi),
                         cari_id,
@@ -2182,7 +2273,7 @@ def belge_kaydet(belge_no, belge_turu, islem_tarihi, cari_unvan, kdv_orani, kale
             )
 
         st.cache_data.clear()
-        bilgi = f"{belge_no} numaralı belge başarıyla kaydedildi."
+        bilgi = f"{belge_no_temiz} numaralı belge başarıyla kaydedildi."
         if yeni_stoklar:
             bilgi += f" (Yeni stok kartı açıldı: {', '.join(yeni_stoklar)})"
         return True, bilgi
@@ -2313,8 +2404,6 @@ def giris_canli_para_formati_aktif_et():
                     }
                 }
             }
-                            
-                            
 
             function nativeInputSet(input, value) {
                 const proto = win.HTMLInputElement.prototype;
@@ -2759,9 +2848,15 @@ def stok_giris_sayfasi():
             return
         else:
             st.session_state["sg_onizleme_belge_id"] = None
-        
+
     secili_id = st.session_state.get("sg_secili_id")
     duzenleme_aktif = bool(secili_id)
+
+    if not duzenleme_aktif:
+        mevcut_no = str(st.session_state.get("sg_belge_no") or "").strip()
+        if not mevcut_no or belge_no_cakisma_kaynagi(mevcut_no) is not None:
+            st.session_state["sg_belge_no"] = yeni_belge_no_uret()
+            st.rerun()
 
     st.markdown(
         f"""<div class="sg-hero-box">
@@ -2906,7 +3001,7 @@ def stok_giris_sayfasi():
                     """,
                     unsafe_allow_html=True,
                 )
-                    
+
             with ks2:
                 st.markdown('<div class="kalem-sil-wrap">', unsafe_allow_html=True)
                 if st.button("🗑️", key=f"sil_kalem_{idx}"):
@@ -2985,7 +3080,6 @@ def stok_giris_sayfasi():
                         "tutar": round(m_anlik * f_anlik, 2),
                     }
                 )
-                
 
         kdv_oran = min(99.0, metni_sayiya_cevir(kdv_str)) if faturali_giris else 0.0
         ara_toplam = sum(float(x["tutar"]) for x in aktif_kalemler)
@@ -3037,7 +3131,6 @@ def stok_giris_sayfasi():
                 st.session_state["sg_reset_pending"] = True
                 st.rerun()
 
-
     if belgeler:
         def _sg_liste_acik_tut():
             st.session_state["sg_liste_acik"] = True
@@ -3055,7 +3148,7 @@ def stok_giris_sayfasi():
                     key="sg_liste_arama",
                     on_change=_sg_liste_acik_tut,
                 )
-            
+
             with col_menu:
                 gorunum_secimi = st.selectbox(
                     "Görünüm",
@@ -3146,7 +3239,7 @@ def stok_giris_sayfasi():
                                     help="Fatura önizlemesini tam ekran aç",
                                     use_container_width=False,
                                 )
-                                                                    
+
                                 st.markdown(
                                     f'<div class="gecmis-tarih">{tarih_str}</div>',
                                     unsafe_allow_html=True,

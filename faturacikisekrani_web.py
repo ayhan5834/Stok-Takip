@@ -4,16 +4,18 @@ import json
 import sqlite3
 from html import escape as _html_escape
 from html import escape as _sg_escape
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import streamlit as st
 import streamlit.components.v1 as components
 
 try:
     import psycopg
+    from psycopg import errors as pg3_errors
     from psycopg.rows import dict_row
     _PSYCOPG_VER = 3
 except ImportError:
     psycopg = None
+    pg3_errors = None
     dict_row = None
     _PSYCOPG_VER = 0
 
@@ -25,9 +27,11 @@ except ImportError:
 try:
     import psycopg2
     import psycopg2.extras
+    from psycopg2 import errors as pg2_errors
     _PSYCOPG2_OK = True
 except ImportError:
     psycopg2 = None
+    pg2_errors = None
     _PSYCOPG2_OK = False
 
 try:
@@ -251,7 +255,7 @@ def ensure_columns(cur, table_name, expected_cols):
     cur.execute("""
         SELECT column_name
         FROM information_schema.columns
-        WHERE table_schema = current_schema()
+        WHERE table_schema = 'public'
           AND table_name = %s
     """, (table_name,))
 
@@ -266,7 +270,7 @@ def ensure_columns(cur, table_name, expected_cols):
 
         if col_name not in existing:
             cur.execute(
-                f'ALTER TABLE "{table_name}" '
+                f'ALTER TABLE public."{table_name}" '
                 f'ADD COLUMN "{col_name}" {col_def}'
             )
 
@@ -917,6 +921,18 @@ def _kalem_ekle_stok_kontrol_et(urun_sorgu, miktar_val, mevcut_kalemler, secili_
         conn.close()
 
 
+def _is_pg_unique_violation(exc: Exception) -> bool:
+    unique_types = []
+    if pg3_errors is not None:
+        unique_types.append(pg3_errors.UniqueViolation)
+    if pg2_errors is not None:
+        unique_types.append(pg2_errors.UniqueViolation)
+    if unique_types and isinstance(exc, tuple(unique_types)):
+        return True
+    sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    return str(sqlstate or "") == "23505"
+
+
 def cikis_belgesini_veritabanina_kaydet(
     belge_no,
     faturasiz,
@@ -1083,7 +1099,7 @@ def cikis_belgesini_veritabanina_kaydet(
     except Exception as exc:
         conn.rollback()
         hata = str(exc)
-        if "unique" in hata.lower() or "duplicate" in hata.lower():
+        if _is_pg_unique_violation(exc) or "unique" in hata.lower() or "duplicate" in hata.lower():
             return False, f"{belge_no} belge numarası zaten kayıtlı. Lütfen yeni numara girin."
         return False, f"Kayıt sırasında hata oluştu: {exc}"
     finally:
@@ -1116,7 +1132,6 @@ def _belge_detay_icerigi_ciz(belge):
     cari_ad = _html_escape(baslik_harfleri_buyut(belge.get("cari_unvan") or "Perakende Müşteri"))
     belge_tur = _html_escape((belge.get("belge_turu") or "Satış Faturası").upper())
     tarih = _html_escape(_tarih_tr(belge.get("islem_tarihi")))
-    vade = _html_escape(_tarih_tr(belge.get("vade_tarihi")))
     no = _html_escape(belge.get("belge_no") or "-")
     durum = _html_escape(belge.get("durum") or "STOK DÜŞÜLDÜ")
     kdv_orani_b = format_tr(belge.get("kdv_orani") or 0.0)
@@ -1135,8 +1150,8 @@ def _belge_detay_icerigi_ciz(belge):
         f"""
         <div class="sg-detay-panel">
           <div class="sg-detay-baslik"><span>{belge_tur}</span><span>İşlem: {tarih}</span></div>
-          <div class="sg-detay-bilgi"><span>Belge No: <b>{no}</b></span><span>Vade: <b>{vade}</b></span></div>
-          <div class="sg-detay-bilgi"><span>Cari: <b>{cari_ad}</b></span><span style="color:#0f766e"><b>{durum}</b></span></div>
+          <div class="sg-detay-bilgi"><span>Belge No: <b>{no}</b></span><span style="color:#0f766e"><b>{durum}</b></span></div>
+          <div class="sg-detay-bilgi"><span>Cari: <b>{cari_ad}</b></span></div>
           <div class="sg-detay-cizgi"></div>
           <table class="sg-detay-tablo"><thead><tr><th>Ürün / Kalem</th><th>Miktar × Fiyat</th><th>Tutar</th></tr></thead><tbody>{kalem_satirlari_html}</tbody></table>
           <table class="sg-detay-ozet"><tbody>
@@ -2402,21 +2417,19 @@ def fatura_cikis_ekrani_bileseni():
         st.session_state["cikis_form_rev"] += int(st.session_state.pop("cikis_pending_rev_inc"))
 
     def formu_temizle():
-        eski_rev = st.session_state["cikis_form_rev"]
-        yeni_rev = eski_rev + 1
+        yeni_rev = st.session_state["cikis_form_rev"] + 1
         fis_mod = bool(st.session_state.get("cikis_faturasiz", False))
-        mevcut_cari_ara = st.session_state.get(f"cikis_cari_ara_{eski_rev}", "")
-        mevcut_cari_id = st.session_state.get("cikis_secili_cari_id")
         st.session_state["cikis_form_rev"] = yeni_rev
         st.session_state["cikis_secili_id"] = None
-        st.session_state["cikis_secili_cari_id"] = mevcut_cari_id
+        st.session_state["cikis_secili_cari_id"] = None
         st.session_state["cikis_secili_stok_id"] = None
         st.session_state["cikis_kalemler"] = []
+        st.session_state["cikis_pending_kalemler"] = []
+        st.session_state["cikis_pending_secili_id"] = None
         st.session_state["cikis_duzenlenen_kalem_idx"] = None
         st.session_state[f"cikis_belge_no_input_{yeni_rev}"] = sonraki_cikis_belge_no(fis_mod)
         st.session_state[f"cikis_islem_tar_{yeni_rev}"] = date.today()
-        st.session_state[f"cikis_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
-        st.session_state[f"cikis_cari_ara_{yeni_rev}"] = mevcut_cari_ara
+        st.session_state[f"cikis_cari_ara_{yeni_rev}"] = ""
         st.session_state[f"cikis_urun_ara_{yeni_rev}"] = ""
         st.session_state[f"cikis_miktar_input_{yeni_rev}"] = ""
         st.session_state[f"cikis_birim_sec_{yeni_rev}"] = "m²"
@@ -2446,16 +2459,6 @@ def fatura_cikis_ekrani_bileseni():
                 st.session_state[f"cikis_islem_tar_{yeni_rev}"] = date.today()
         else:
             st.session_state[f"cikis_islem_tar_{yeni_rev}"] = date.today()
-
-        if belge_row.get("vade_tarihi"):
-            try:
-                st.session_state[f"cikis_vade_tar_{yeni_rev}"] = datetime.strptime(
-                    str(belge_row["vade_tarihi"])[:10], "%Y-%m-%d"
-                ).date()
-            except ValueError:
-                st.session_state[f"cikis_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
-        else:
-            st.session_state[f"cikis_vade_tar_{yeni_rev}"] = date.today() + timedelta(days=15)
 
         cari_listesi = get_cariler()
         eslesen_cari = None
@@ -2550,7 +2553,6 @@ def fatura_cikis_ekrani_bileseni():
     rev = st.session_state["cikis_form_rev"]
     k_belge_no = f"cikis_belge_no_input_{rev}"
     k_islem_tar = f"cikis_islem_tar_{rev}"
-    k_vade_tar = f"cikis_vade_tar_{rev}"
     k_cari_ara = f"cikis_cari_ara_{rev}"
     k_urun_ara = f"cikis_urun_ara_{rev}"
     k_miktar = f"cikis_miktar_input_{rev}"
@@ -2565,8 +2567,6 @@ def fatura_cikis_ekrani_bileseni():
         st.session_state[k_belge_no] = sonraki_cikis_belge_no(st.session_state["cikis_faturasiz"])
     if k_islem_tar not in st.session_state:
         st.session_state[k_islem_tar] = date.today()
-    if k_vade_tar not in st.session_state:
-        st.session_state[k_vade_tar] = date.today() + timedelta(days=15)
     if k_cari_ara not in st.session_state:
         st.session_state[k_cari_ara] = ""
     if k_urun_ara not in st.session_state:
@@ -2655,7 +2655,7 @@ def fatura_cikis_ekrani_bileseni():
         faturali_aktif = bool(st.session_state["cikis_faturasiz"])
         faturasiz_aktif = not faturali_aktif
 
-        c1, c2, c3 = st.columns([1.1, 1.0, 1.0], gap="small")
+        c1, c2 = st.columns([1.1, 1.0], gap="small")
         with c1:
             belge_no = st.text_input("Belge / Fiş No", key=k_belge_no)
         with c2:
@@ -2663,12 +2663,6 @@ def fatura_cikis_ekrani_bileseni():
                 "İşlem Tarihi",
                 format="DD.MM.YYYY",
                 key=k_islem_tar,
-            )
-        with c3:
-            vade_tarihi = st.date_input(
-                "Vade Tarihi",
-                format="DD.MM.YYYY",
-                key=k_vade_tar,
             )
 
         cariler = get_cariler()
@@ -2795,7 +2789,6 @@ def fatura_cikis_ekrani_bileseni():
                         st.session_state["cikis_secili_stok_id"] = None
                         st.session_state[f"cikis_belge_no_input_{yeni_rev}"] = belge_no
                         st.session_state[f"cikis_islem_tar_{yeni_rev}"] = islem_tarihi
-                        st.session_state[f"cikis_vade_tar_{yeni_rev}"] = vade_tarihi
                         st.session_state[f"cikis_cari_ara_{yeni_rev}"] = cari_ara_val
                         st.session_state[f"cikis_urun_ara_{yeni_rev}"] = ""
                         st.session_state[f"cikis_miktar_input_{yeni_rev}"] = ""
@@ -2966,7 +2959,7 @@ def fatura_cikis_ekrani_bileseni():
                         belge_no=temiz_belge_no,
                         faturasiz=faturasiz_aktif,
                         islem_tarihi=islem_tarihi,
-                        vade_tarihi=vade_tarihi,
+                        vade_tarihi=islem_tarihi,
                         cari_id=secili_cari["id"] if secili_cari else None,
                         cari_unvan=cari_adi_kayit,
                         kalemler=kalemler,
@@ -3041,7 +3034,7 @@ def fatura_cikis_ekrani_bileseni():
                         belge_no=temiz_belge_no,
                         faturasiz=faturasiz_aktif,
                         islem_tarihi=islem_tarihi,
-                        vade_tarihi=vade_tarihi,
+                        vade_tarihi=islem_tarihi,
                         cari_id=secili_cari["id"] if secili_cari else None,
                         cari_unvan=cari_adi_kayit,
                         kalemler=guncel_kalemler,
