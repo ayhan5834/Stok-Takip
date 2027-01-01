@@ -2,6 +2,6 @@ streamlit
 pandas
 openpyxl
 reportlab
-psycopg[binary]
+psycopg[binary,pool]
 google-genai
 Pillow
