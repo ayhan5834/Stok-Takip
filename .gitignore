@@ -1,0 +1,40 @@
+# -*- coding: utf-8 -*-
+"""
+Created on Fri Jan  1 21:48:46 2027
+
+@author: EmirAysu
+"""
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Antivirus / temporary / OS artifacts
+_avast_/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local databases & runtime data
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Environment variables, secrets & local connection notes
+.env
+.env.*
+!.env.example
+DATABASE_URL_*
+*BAGLANTI*
+satici_bilgi.json
+
+# Virtual environments & IDE folders
+venv/
+.venv/
+env/
+.idea/
+.vscode/
+.spyderproject/
+.ropeproject/

@@ -1,0 +1,5 @@
+-- Güvenlik notu: RLS politikaları henüz etkinleştirilmedi.
+-- Önce şirket/kullanıcı kimliği ve Streamlit oturumundan doğrulanmış
+-- sirket_id eşleştirmesi tasarlanmalıdır.
+-- Supabase service-role anahtarı istemci tarafına veya kaynak koda yazılmamalıdır.
+-- Bu dosyaya, kimlik doğrulama modeli netleşmeden çalıştırılacak politika eklenmez.
