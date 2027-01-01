@@ -866,29 +866,29 @@ def _stil_uygula() -> None:
             border-radius: 999px;
             white-space: nowrap;
         }
-        .gy-card {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 18px;
-            padding: 1.25rem 1.3rem 1.35rem 1.3rem;
-            box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
-        }
         .gy-baslik {
-            font-size: 1.45rem;
+            font-size: 1.32rem;
             font-weight: 800;
             color: #0f172a;
-            margin-bottom: 0.85rem;
+            margin: 0 0 0.75rem 0;
             display: flex;
             align-items: center;
-            gap: 0.55rem;
+            gap: 0.45rem;
+            line-height: 1.2;
+        }
+        div[data-testid="stButton"] > button {
+            border-radius: 12px !important;
+            height: 2.85rem !important;
+            min-height: 2.85rem !important;
+            font-weight: 700 !important;
+            font-size: 0.96rem !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
         }
         div[data-testid="stButton"] > button[kind="primary"] {
             background: linear-gradient(135deg, #236477 0%, #154654 100%) !important;
             border: none !important;
-            border-radius: 12px !important;
-            height: 2.85rem !important;
-            font-weight: 700 !important;
-            font-size: 0.96rem !important;
         }
 
         /* GIDER LISTESI: ARAMA + GORUNUM MENUSU */
@@ -1154,31 +1154,35 @@ def gider_yonetimi_bileseni(
             unsafe_allow_html=True,
         )
 
-    st.markdown('<div class="gy-card"><div class="gy-baslik">💸 İşletme Gider Yönetimi</div>', unsafe_allow_html=True)
-
     with st.container(border=True):
+        st.markdown('<div class="gy-baslik">💸 İşletme Gider Yönetimi</div>', unsafe_allow_html=True)
         st.markdown("#### ✏️ Gider Kaydını Düzenle" if duzenleme_aktif else "#### Gider Girişi")
         st.session_state.setdefault("gy_gider_tarih", bugun)
+
+        # 1. satır: Gider Tarihi | Gider Türü
         c1, c2 = st.columns(2)
         with c1:
             g_tarih = st.date_input("Gider Tarihi", format="DD.MM.YYYY", key="gy_gider_tarih")
         with c2:
             g_kat = st.selectbox("Gider Türü", GIDER_TURLERI, key="gy_gider_kat")
 
-        g_tutar_str = st.text_input(
-            "Gider Tutarı (₺)",
-            placeholder="0,00",
-            key="gy_gider_tutar",
-        )
+        # 2. satır: Gider Tutarı | Açıklama
+        t1, t2 = st.columns(2)
+        with t1:
+            g_tutar_str = st.text_input(
+                "Gider Tutarı (₺)",
+                placeholder="0,00",
+                key="gy_gider_tutar",
+            )
+        with t2:
+            g_aciklama = st.text_input(
+                "Açıklama (İsteğe Bağlı)",
+                placeholder="",
+                key="gy_gider_acik",
+            )
         g_tutar = _metni_sayiya_cevir(g_tutar_str)
 
-        g_aciklama = st.text_input(
-            "Açıklama (İsteğe Bağlı)",
-            placeholder="Örn: Dükkan elektrik faturası",
-            key="gy_gider_acik",
-        )
-
-        b1, b2 = st.columns(2, gap="small")
+        b1, b2 = st.columns(2, gap="small", vertical_alignment="center")
         with b1:
             buton_etiketi = "💾 Gideri Güncelle" if duzenleme_aktif else "💾 Gideri Kaydet"
             if st.button(buton_etiketi, type="primary", use_container_width=True, key="gy_kaydet_btn"):
@@ -1348,8 +1352,6 @@ def gider_yonetimi_bileseni(
                                         st.session_state["gy_liste_acik"] = True
                                         st.session_state["gy_sil_onay_liste_id"] = None
                                         st.rerun()
-
-    st.markdown("</div>", unsafe_allow_html=True)
 
     # Alt navigasyon çubuğu (ana uygulamaya query/session yönlendirmesi için)
     if show_bottom_nav:
