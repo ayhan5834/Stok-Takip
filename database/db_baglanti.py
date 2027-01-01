@@ -10,7 +10,6 @@ import atexit
 import os
 import threading
 import tomllib
-import traceback
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -152,7 +151,6 @@ def _rollback_if_intrans(conn) -> None:
             (TransactionStatus is not None and status == TransactionStatus.INTRANS)
             or str(status).endswith("INTRANS")
         ):
-            print("[INTRANS-TRACE]", "".join(traceback.format_stack(limit=5)))
             conn.rollback()
     except Exception:
         try:
